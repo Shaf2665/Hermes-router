@@ -63,3 +63,47 @@ def test_installed_claude_accepts_messages_and_resumes_history(monkeypatch, tmp_
     finally:
         server.shutdown()
         thread.join(timeout=5)
+
+def test_installed_claude_rate_limit_runs_only_session_hook(tmp_path, monkeypatch, capsys):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from test_claude_supervisor import supervisor
+
+    seen = []
+    class Stub(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("x-should-retry", "false")
+            self.end_headers()
+            self.wfile.write(b'{"type":"error","error":{"type":"rate_limit_error","message":"Rate limit reached"}}')
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Stub) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "client"))
+        monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        monkeypatch.setattr(supervisor, "check_native_login", lambda env: None)
+        assert supervisor.main(["enable"]) == 0
+        def run_cli(args, env, settings):
+            url = f"http://127.0.0.1:{server.server_port}"
+            env.update(ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY="test",
+                       CLAUDE_CODE_OAUTH_TOKEN="", ANTHROPIC_AUTH_TOKEN="")
+            path = tmp_path / "settings.json"
+            path.write_text(json.dumps(settings))
+            command = bridge.executable_argv(args)
+            result = subprocess.run([*command, "--settings", str(path), "--max-turns", "1", "-p", "test"],
+                                    env=env, cwd=tmp_path, input="", capture_output=True, text=True, timeout=60)
+            assert result.returncode != 0
+            return result.returncode
+        monkeypatch.setattr(supervisor.hermes_bridge, "launch", run_cli)
+        try:
+            assert supervisor.main(["launch"]) != 0
+            assert any(path.startswith("/v1/messages") for path in seen)
+            assert "claude --resume " in capsys.readouterr().err
+        finally:
+            server.shutdown()
+            thread.join(5)

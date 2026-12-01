@@ -1,9 +1,11 @@
 """Explicit, bounded startup of the native installation containing this add-on."""
 from contextlib import contextmanager
+import errno
 import http.client
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import time
@@ -21,8 +23,22 @@ def local_port(url):
     return parts.port
 
 
+def port_available(port):
+    """Check an unoccupied port without an HTTP connect timeout on cold starts."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if os.name == "nt":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError as exc:
+            if exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                raise ValueError("Could not check the configured loopback port") from None
+        else:
+            return True
+    return False
+
+
 def listening(port):
-    """Only a refused connection means that starting a router is appropriate."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
         conn.request("GET", "/health")
@@ -35,11 +51,14 @@ def listening(port):
                 return True
     except ConnectionRefusedError:
         return False
-    except (OSError, ValueError, http.client.HTTPException):
-        pass
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        reason = type(exc).__name__
+    else:
+        reason = f"HTTP {response.status} or unrecognized health response"
     finally:
         conn.close()
-    raise ValueError("Another service or an unresponsive listener occupies the configured port. Check it before retrying.")
+    raise ValueError(f"Another service or an unresponsive listener occupies the configured port ({reason}). "
+                     "Check it before retrying.")
 
 
 def start_process(port):
@@ -98,8 +117,10 @@ def startup_lock(state_dir):
 def ensure_local(url, state_dir):
     port = local_port(url)
     with startup_lock(state_dir):
-        if listening(port):
-            return "reused"
+        if not port_available(port):
+            if listening(port):
+                return "reused"
+            raise ValueError("The configured port is reserved but not accepting connections")
         process = start_process(port)
         deadline = time.monotonic() + 30
         delay = 0.1

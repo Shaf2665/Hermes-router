@@ -121,7 +121,6 @@ def test_native_install_start_authenticated_reuse_and_uninstall(tmp_path, monkey
     import socket
     import subprocess
     import sys
-    import textwrap
 
     install = tmp_path / "Hermes tést"
     install.mkdir()
@@ -129,40 +128,7 @@ def test_native_install_start_authenticated_reuse_and_uninstall(tmp_path, monkey
         shutil.copy(supervisor.local_router.INSTALL / script, install)
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(install / "venv")], check=True)
     (install / ".env").write_text("ADMIN_API_KEY=example-admin\nPROXY_API_KEYS=example-app\n")
-    (install / "router.py").write_text(textwrap.dedent("""
-        import json, os
-        from http.server import HTTPServer, BaseHTTPRequestHandler
-        assert not os.environ.get("HERMES_ROUTER_API_KEY") and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                if self.path == "/health":
-                    assert not self.headers.get("Authorization")
-                    data = {"status":"ok", "providers":[], "readiness":{}}
-                elif self.path == "/stop-test":
-                    self.send_response(200)
-                    self.end_headers()
-                    self.server.running = False
-                    return
-                else:
-                    assert self.headers["Authorization"] == "Bearer example-app"
-                    if self.path == "/v1/bridge-info":
-                        data = {"version":1, "responses":"stateless", "claude_messages":"/claude/v1/messages"}
-                    elif self.path == "/claude/v1/client-config":
-                        data = {"model":{"id":"hermes-router", "max_input_tokens":1000, "max_output_tokens":200,
-                                         "context_window":1200, "capabilities":{"tool_calling":True}}}
-                    else:
-                        raise AssertionError(self.path)
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps(data).encode())
-        server = HTTPServer((os.environ["HOST"], int(os.environ["PORT"])), Handler)
-        server.running = True
-        server.timeout = 3
-        import time
-        end = time.monotonic() + 60
-        while server.running and time.monotonic() < end:
-            server.handle_request()
-    """))
+    shutil.copy(Path(__file__).parent / "fixtures" / "supervisor_router.py", install / "router.py")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -174,9 +140,26 @@ def test_native_install_start_authenticated_reuse_and_uninstall(tmp_path, monkey
     supervisor.hermes_bridge.save_config(config, f"http://127.0.0.1:{port}", "hermes-router")
     assert supervisor.main(["enable"]) == 0
     try:
-        assert supervisor.main(["check-route", "--start-local"]) == 3
+        with (tmp_path / "fixture.log").open("wb") as log:
+            popen = subprocess.Popen
+            def capture_fixture(*args, **kwargs):
+                return popen(*args, **{**kwargs, "stdout": log, "stderr": log})
+            with monkeypatch.context() as m:
+                m.setattr(subprocess, "Popen", capture_fixture)
+                result = supervisor.main(["check-route", "--start-local"])
+        assert result == 3, (tmp_path / "fixture.log").read_text(errors="replace")
+        stream = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        stream.request("GET", "/stream")
+        response = stream.getresponse()
+        assert response.readline() == b"first\n"
         assert supervisor.main(["check-route", "--start-local"]) == 3
         assert supervisor.main(["uninstall"]) == 0
+        release = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        release.request("GET", "/release-stream")
+        release.getresponse().read()
+        release.close()
+        assert response.readline() == b"last\n"
+        stream.close()
         assert supervisor.local_router.listening(port)
         output = capsys.readouterr().out
         assert "started" in output and "reused" in output and "Paid session launch is disabled" in output
