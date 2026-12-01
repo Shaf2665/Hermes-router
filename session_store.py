@@ -22,11 +22,15 @@ class SessionTurnError(Exception):
 
 
 class SessionStore:
-    def __init__(self, path, *, ttl_seconds=30 * 86400, max_per_key=100, max_turns=100):
+    def __init__(self, path, *, ttl_seconds=30 * 86400, max_per_key=100, max_turns=100,
+                 max_per_project=1000, max_message_chars=16384, max_db_mib=0):
         self.path = path
         self.ttl_seconds = ttl_seconds
         self.max_per_key = max_per_key
         self.max_turns = max_turns
+        self.max_per_project = max_per_project
+        self.max_message_chars = max_message_chars
+        self.max_db_mib = max_db_mib
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -79,6 +83,10 @@ class SessionStore:
         db = sqlite3.connect(uri, uri=True, timeout=5)
         db.row_factory = sqlite3.Row
         try:
+            if self.max_db_mib:
+                page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                pages = self.max_db_mib * 1024 * 1024 // page_size
+                db.execute(f"PRAGMA max_page_count={pages}")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA foreign_keys=ON")
             with db:
@@ -99,6 +107,16 @@ class SessionStore:
         doc["metadata"] = json.loads(doc["metadata"])
         return doc
 
+    def _check_project_quota(self, db, owner, project, now, exclude_id):
+        if not project:
+            return
+        count = db.execute(
+            """SELECT count(*) FROM sessions WHERE owner = ? AND expires > ? AND id != ?
+               AND json_extract(metadata, '$.project') = ?""", (owner, now, exclude_id, project)
+        ).fetchone()[0]
+        if count >= self.max_per_project:
+            raise SessionQuotaError
+
     def create(self, key, title, metadata):
         owner = self._owner(key)
         now = time.time()
@@ -109,18 +127,21 @@ class SessionStore:
             count = db.execute("SELECT count(*) FROM sessions WHERE owner = ?", (owner,)).fetchone()[0]
             if count >= self.max_per_key:
                 raise SessionQuotaError
+            self._check_project_quota(db, owner, metadata.get("project"), now, session_id)
             row = db.execute(
                 """INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *""",
                 (session_id, owner, title, json.dumps(metadata), now, now, now + self.ttl_seconds),
             ).fetchone()
         return self._serialize(row)
 
-    def list(self, key, after, limit):
+    def list(self, key, after, limit, search=""):
         with self._connect() as db:
             rows = db.execute(
                 """SELECT * FROM sessions WHERE owner = ? AND expires > ? AND id > ?
+                   AND (? = '' OR instr(lower(title), lower(?)) OR instr(id, lower(?))
+                        OR instr(lower(json_extract(metadata, '$.project')), lower(?)))
                    ORDER BY id LIMIT ?""",
-                (self._owner(key), time.time(), after, limit + 1),
+                (self._owner(key), time.time(), after, search, search, search, search, limit + 1),
             ).fetchall()
         items = [self._serialize(row) for row in rows[:limit]]
         return {"data": items, "next_cursor": items[-1]["id"] if len(rows) > limit else None}
@@ -132,6 +153,47 @@ class SessionStore:
                 (self._owner(key), session_id, time.time()),
             ).fetchone()
         return self._serialize(row)
+
+    def overview(self, key, session_id):
+        with self._connect() as db:
+            db.execute("BEGIN")
+            self._require_session(db, key, session_id, time.time())
+            counts = db.execute(
+                """SELECT count(*) AS turns, sum(json_extract(output,'$.usage.total_tokens')) AS tokens,
+                          count(json_extract(output,'$.usage.total_tokens')) AS turns_with_token_counts,
+                          sum(json_extract(output,'$.estimated_cost_usd')) AS estimated_cost_usd,
+                          count(json_extract(output,'$.estimated_cost_usd')) AS turns_with_cost,
+                          count(checkpoint) AS checkpoints,
+                          sum(json_extract(checkpoint,'$.usage.total_tokens')) AS checkpoint_tokens,
+                          sum(json_extract(checkpoint,'$.cost_usd')) AS checkpoint_cost_usd,
+                          count(json_extract(checkpoint,'$.cost_usd')) AS checkpoints_with_cost
+                   FROM session_turns WHERE session_id=?""", (session_id,)
+            ).fetchone()
+            latest = db.execute(
+                """SELECT state FROM session_turns WHERE session_id=? ORDER BY seq DESC LIMIT 1""", (session_id,)
+            ).fetchone()
+            last_output = db.execute(
+                """SELECT json_extract(output,'$.provider') AS provider, json_extract(output,'$.model') AS model,
+                          json_extract(output,'$.context_usage') AS context_usage FROM session_turns
+                   WHERE session_id=? AND state='committed' ORDER BY seq DESC LIMIT 1""", (session_id,)
+            ).fetchone()
+        usage = dict(counts)
+        usage.update(owner_id=self._owner(key)[:10], state=latest[0] if latest else "empty")
+        if last_output:
+            usage.update(provider=last_output["provider"], model=last_output["model"],
+                         context_usage=json.loads(last_output["context_usage"] or "null"))
+        return usage
+
+    def activity_counts(self):
+        with self._connect() as db:
+            return tuple(db.execute(
+                """SELECT count(CASE WHEN state='committed' THEN 1 END) -
+                          count(DISTINCT CASE WHEN state='committed' THEN session_id END),
+                          count(CASE WHEN json_extract(output, '$.omitted_turns') > 0 THEN 1 END),
+                          count(checkpoint)
+                   FROM session_turns JOIN sessions ON id=session_id WHERE expires>?""",
+                (time.time(),),
+            ).fetchone())
 
     def metrics(self):
         """Count active sessions and their turns in one read snapshot."""
@@ -152,6 +214,16 @@ class SessionStore:
         now = time.time()
         metadata = json.dumps(changes["metadata"]) if "metadata" in changes else None
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if metadata is not None:
+                owner = self._owner(key)
+                previous = db.execute("SELECT metadata FROM sessions WHERE owner=? AND id=? AND expires>?",
+                                      (owner, session_id, now)).fetchone()
+                if previous is None:
+                    return None
+                project = changes["metadata"].get("project")
+                if project != json.loads(previous[0]).get("project"):
+                    self._check_project_quota(db, owner, project, now, session_id)
             row = db.execute(
                 """UPDATE sessions SET title = COALESCE(?, title),
                    metadata = COALESCE(?, metadata), updated = ?
@@ -194,6 +266,9 @@ class SessionStore:
                 if previous["state"] == "committed":
                     return None, json.loads(previous["output"])
                 raise SessionTurnError("turn_" + previous["state"])
+            if (len(body.get("content", "")) > self.max_message_chars or any(
+                    len(result["content"]) > self.max_message_chars for result in body.get("tool_results", []))):
+                raise SessionTurnError("session_message_too_large", 413)
             if db.execute(
                 "SELECT 1 FROM session_turns WHERE session_id = ? AND state = 'pending'", (session_id,)
             ).fetchone():

@@ -27,6 +27,11 @@ article p { white-space: pre-wrap; }
 </form>
 <p role="status" id="status"></p>
 <section id="sessions" hidden>
+  <form id="search">
+    <label for="query">Search by title, project or session ID</label>
+    <input id="query" type="search" maxlength="200">
+    <button>Search</button>
+  </form>
   <label for="select">Session</label>
   <select id="select"><option value="">Choose a session</option></select>
   <button id="more-sessions" hidden>Load more sessions</button>
@@ -39,6 +44,19 @@ article p { white-space: pre-wrap; }
     </form>
     <button id="export">Export transcript</button>
     <button id="delete">Delete session</button>
+    <form id="resume">
+      <label for="message">Continue the conversation</label>
+      <textarea id="message" required maxlength="16384"></textarea>
+      <label for="context-policy">When history exceeds the model's limit</label>
+      <select id="context-policy">
+        <option value="reject">Stop and report the limit</option>
+        <option value="window">Omit the oldest complete turns</option>
+        <option value="summarize">Summarize older turns (additional model usage)</option>
+      </select>
+      <label for="output-limit">Maximum output tokens</label>
+      <input id="output-limit" type="number" value="256" min="1" max="16384" required>
+      <button>Send message</button>
+    </form>
     <h2>Transcript</h2>
     <div id="turns"></div>
     <button id="more-turns" hidden>Load more turns</button>
@@ -49,11 +67,14 @@ article p { white-space: pre-wrap; }
 const el = id => document.getElementById(id);
 const base = "/v1/sessions";
 let key = "", sessionCursor = null, turnCursor = null, generation = 0;
-let selected = null;
+let selected = null, query = "";
+let retry = null;
 const items = new Map();
 
 function clearDetails() {
   selected = null;
+  retry = null;
+  el("resume").reset();
   turnCursor = null;
   el("details").hidden = true;
   el("metadata").textContent = "";
@@ -64,6 +85,7 @@ function clearDetails() {
 function reset() {
   generation++;
   key = "";
+  query = el("query").value = "";
   sessionCursor = null;
   items.clear();
   clearDetails();
@@ -73,9 +95,10 @@ function reset() {
   el("sessions").hidden = true;
   el("status").textContent = "";
 }
-async function api(path, {method = "GET", body} = {}) {
+async function api(path, {method = "GET", body, retryKey} = {}) {
   const version = generation;
   const headers = {Authorization: "Bearer " + key};
+  if (retryKey) headers["Idempotency-Key"] = retryKey;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(base + path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
@@ -103,7 +126,8 @@ function run(task) {
   };
 }
 async function listSessions() {
-  const page = await api("?limit=25" + (sessionCursor ? "&cursor=" + encodeURIComponent(sessionCursor) : ""));
+  const page = await api("?limit=25&q=" + encodeURIComponent(query) +
+                         (sessionCursor ? "&cursor=" + encodeURIComponent(sessionCursor) : ""));
   for (const item of page.data) {
     if (!/^[a-f0-9]{32}$/.test(item.id) || items.has(item.id)) continue;
     items.set(item.id, item);
@@ -112,7 +136,7 @@ async function listSessions() {
   sessionCursor = page.next_cursor;
   el("more-sessions").hidden = !sessionCursor;
   el("sessions").hidden = false;
-  if (items.size === 0) el("status").textContent = "No sessions for this key.";
+  if (items.size === 0) el("status").textContent = query ? "No matching sessions." : "No sessions for this key.";
 }
 function displayTurn(turn) {
   const article = document.createElement("article");
@@ -127,6 +151,9 @@ function displayTurn(turn) {
       [provider, model].filter(Boolean).join(" · ") || "Assistant", content,
       tool_calls ? JSON.stringify(tool_calls, null, 2) : "",
       usage?.total_tokens === undefined ? "" : usage.total_tokens + " tokens",
+      turn.output.context_usage ? "Input size upper bound: " + turn.output.context_usage.estimated_input_upper_bound +
+        " of " + turn.output.context_usage.input_limit + " tokens" : "",
+      turn.output.estimated_cost_usd === undefined ? "" : "Estimated cost: $" + turn.output.estimated_cost_usd,
       omitted_turns ? omitted_turns + " earlier turns omitted from inference" : "",
     ].join("\n");
   }
@@ -140,7 +167,7 @@ function displayTurn(turn) {
       checkpoint.provider + "/" + checkpoint.model,
       checkpoint.usage.total_tokens + " " + (checkpoint.usage_source === "reported" ? "reported" : "estimated") + " tokens",
       cost,
-    ].join(" � ");
+    ].join(" · ");
   }
   article.append(label, body);
   el("turns").append(article);
@@ -162,6 +189,15 @@ el("connect").addEventListener("submit", run(async () => {
   await listSessions();
 }));
 el("key").addEventListener("input", reset);
+el("search").addEventListener("submit", run(async () => {
+  generation++;
+  clearDetails();
+  query = el("query").value.trim();
+  sessionCursor = null;
+  items.clear();
+  el("select").length = 1;
+  await listSessions();
+}));
 el("clear").addEventListener("click", () => { el("key").value = ""; reset(); });
 el("more-sessions").addEventListener("click", run(listSessions));
 el("more-turns").addEventListener("click", run(listTurns));
@@ -171,9 +207,18 @@ el("select").addEventListener("change", run(async () => {
   clearDetails();
   if (!items.has(id)) return;
   selected = id;
-  const item = await api("/" + id);
+  const item = await api("/" + id + "?usage=1");
   if (selected !== id) return;
-  el("metadata").textContent = JSON.stringify(item.metadata);
+  const usage = item.usage;
+  el("metadata").textContent = [item.id, "App " + usage.owner_id, usage.state,
+    "Updated " + new Date(item.updated * 1000).toLocaleString(),
+    "Expires " + new Date(item.expires * 1000).toLocaleString(), JSON.stringify(item.metadata),
+    usage.provider, usage.model, usage.tokens == null ? "" : usage.tokens + " tokens reported across " +
+      usage.turns_with_token_counts + " turns", usage.estimated_cost_usd == null ? "" :
+      "$" + usage.estimated_cost_usd + " estimated across " + usage.turns_with_cost + " turns",
+    usage.checkpoints ? usage.checkpoints + " generated checkpoints (" + usage.checkpoint_tokens + " tokens)" : "",
+    usage.checkpoint_cost_usd == null ? "" : "$" + usage.checkpoint_cost_usd + " estimated across " +
+      usage.checkpoints_with_cost + " priced checkpoints"].filter(Boolean).join(" · ");
   el("title").value = item.title;
   el("details").hidden = false;
   await listTurns();
@@ -186,6 +231,27 @@ el("rename").addEventListener("submit", run(async () => {
   const option = Array.from(el("select").options).find(candidate => candidate.value === id);
   if (option) option.textContent = item.title || id;
   el("status").textContent = "Title saved.";
+}));
+el("resume").addEventListener("submit", run(async () => {
+  const id = selected, button = el("resume").querySelector("button");
+  if (!id || button.disabled) return;
+  const body = {content: el("message").value, max_tokens: el("output-limit").valueAsNumber,
+                context: el("context-policy").value};
+  const encoded = JSON.stringify(body);
+  if (!retry || retry.body !== encoded) retry = {body: encoded, key: crypto.randomUUID()};
+  button.disabled = true;
+  try {
+    await api("/" + id + "/messages", {method: "POST", body, retryKey: retry.key});
+    if (selected !== id) return;
+    retry = null;
+    el("message").value = "";
+    el("turns").replaceChildren();
+    turnCursor = null;
+    await listTurns();
+    el("status").textContent = "Turn saved.";
+  } finally {
+    button.disabled = false;
+  }
 }));
 el("delete").addEventListener("click", run(async () => {
   if (!selected || !window.confirm("Delete this session and its transcript?")) return;

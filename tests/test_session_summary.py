@@ -110,3 +110,8 @@ def test_summary_routing_accounting_restart_and_failed_main(tmp_path, monkeypatc
     assert "x" * 803 not in str(calls[-1])
     assert send("resume").json == result.json and len(calls) == before_resume + 2
     assert c.get(url, headers=headers).json["data"][1]["input"] == "x" * 803
+    reopened = SessionStore(tmp_path / "sessions.db")
+    usage = reopened.overview("sk-test", sid)
+    assert usage["checkpoints"] == 1 and usage["checkpoint_tokens"] == 105
+    assert usage["checkpoint_cost_usd"] == cp["cost_usd"]
+    assert reopened.activity_counts()[2] == 1
