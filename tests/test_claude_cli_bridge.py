@@ -43,7 +43,7 @@ def test_installed_claude_accepts_messages_and_resumes_history(monkeypatch, tmp_
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     path = tmp_path / "settings.json"
     path.write_text(json.dumps(settings))  # synthetic key only, never a user credential
-    base = bridge.command_for("claude", config, LIMITS)
+    base = bridge.executable_argv(bridge.command_for("claude", config, LIMITS))
     try:
         first = subprocess.run([*base, "--settings", str(path), "--output-format", "json", "--max-turns", "1", "-p", "Say BRIDGE_OK without tools"],
                                env=env, cwd=tmp_path, capture_output=True, text=True, input="", timeout=60)
@@ -52,7 +52,7 @@ def test_installed_claude_accepts_messages_and_resumes_history(monkeypatch, tmp_
         result = json.loads(first.stdout)
         assert result["result"] == "BRIDGE_OK" and not result.get("is_error")
         session = result["session_id"]
-        resume = bridge.command_for("claude", config, LIMITS, resume=session)
+        resume = bridge.executable_argv(bridge.command_for("claude", config, LIMITS, resume=session))
         second = subprocess.run([*resume, "--settings", str(path), "--output-format", "json", "--max-turns", "1", "-p", "Say it again"],
                                 env=env, cwd=tmp_path, capture_output=True, text=True, input="", timeout=60)
         if second.returncode:
