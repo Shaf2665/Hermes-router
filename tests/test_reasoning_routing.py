@@ -182,6 +182,23 @@ def test_truncated_nonstream_retains_usage_charge(setup, monkeypatch):
     assert settle.call_args.args[1]["completion_tokens"] == 20
 
 
+@pytest.mark.parametrize("choice", [None, {"message": "bad shape"}])
+def test_malformed_nonstream_returns_error_without_retry(setup, monkeypatch, choice):
+    client, sent, _ = setup
+    upstream = router._HTTP.post
+
+    def changed(url, **kwargs):
+        response = upstream(url, **kwargs)
+        response.json.return_value["choices"].append(choice)
+        return response
+
+    monkeypatch.setattr(router._HTTP, "post", changed)
+    response = chat(client, {"X-Hermes-Reasoning": "low"})
+    assert response.status_code == 502
+    assert response.json["error"]["code"] == "reasoning_incomplete"
+    assert len(sent) == 1
+
+
 def test_scope_and_disabled_model_cannot_be_bypassed(setup, monkeypatch):
     client, sent, _ = setup
     monkeypatch.setitem(router.KEY_PROVIDER_SCOPE, "sk-test", {"groq"})

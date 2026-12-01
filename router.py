@@ -3321,7 +3321,11 @@ def _strict_completion(data, reasoning):
     if not reasoning["strict"]:
         return data, None
     data = reasoning_policy.public_output(data) if isinstance(data, dict) else {}
-    if (not _completion_has_output(data) or any(c.get("finish_reason") == "length" for c in data.get("choices", []))):
+    choices = data.get("choices")
+    if (data.get("error") or not isinstance(choices, list)
+            or any(not isinstance(choice, dict) or not isinstance(choice.get("message"), dict)
+                   or choice.get("finish_reason") == "length" for choice in choices)
+            or not _completion_has_output(data)):
         return data, ("error", {"error": {"type": "upstream_error", "code": "reasoning_incomplete",
                      "message": "Reasoning response was incomplete or exhausted its output budget"},
                      "usage": data.get("usage"), "model": data.get("model")}, 502)
