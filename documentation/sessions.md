@@ -30,6 +30,11 @@ new sessions. Keep the database on a volume with adequate space.
 
 ## Send and resume a managed turn
 
+With sessions enabled, the administrator's `/metrics` endpoint reports database
+availability, allocated database bytes, active sessions and their turn counts by
+state. Expired sessions are excluded from counts. Database size includes space
+SQLite can reuse. These gauges carry no session, app, model or transcript labels.
+
 Post `{"content":"What should I do next?","max_tokens":256}` to
 `/v1/sessions/{id}/messages` with a unique `Idempotency-Key` header.
 Send only the new user message. Hermes reconstructs the committed history and
@@ -46,7 +51,9 @@ Use the returned `next_cursor` for the next page. Committed records include
 user input and assistant output. Failed and pending records contain status and
 timing only. The default limit is 100 turn records per session
 (`HR_SESSION_MAX_TURNS`, range 1–200). Quota and retention settings are read
-at startup.
+at startup. With sessions enabled, administrators can also change these limits
+in **Settings → Saved conversations**. A change takes effect on the next
+admission. Existing expiration dates and completed turns are preserved.
 
 A matching retry returns the committed result without forwarding. Changing
 the body or reasoning preference under the same key returns a conflict.

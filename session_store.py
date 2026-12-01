@@ -124,6 +124,21 @@ class SessionStore:
             ).fetchone()
         return self._serialize(row)
 
+    def metrics(self):
+        """Count active sessions and their turns in one read snapshot."""
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN")
+            active = db.execute("SELECT count(*) FROM sessions WHERE expires > ?", (now,)).fetchone()[0]
+            states = dict.fromkeys(("pending", "committed", "failed"), 0)
+            states.update(db.execute(
+                """SELECT state, count(*) FROM session_turns JOIN sessions ON session_id = id
+                   WHERE expires > ? GROUP BY state""", (now,),
+            ))
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        return active, states, pages * page_size
+
     def update(self, key, session_id, changes):
         now = time.time()
         metadata = json.dumps(changes["metadata"]) if "metadata" in changes else None

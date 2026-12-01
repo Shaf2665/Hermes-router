@@ -2815,7 +2815,11 @@ class ResponseCache:
                 "SELECT hash, data, ts, ns, embedding FROM cache "
                 "ORDER BY ts DESC LIMIT ?", (self.max_size,)).fetchall()
             for h, data, ts, ns, emb in reversed(rows):   # oldest-first → LRU order
-                self._store[h] = (json.loads(data), ts, ns,
+                value = json.loads(data)
+                if reasoning_policy.has_private_state(value.get("choices", [])):
+                    self._db_delete(h)
+                    continue
+                self._store[h] = (value, ts, ns,
                                   json.loads(emb) if emb else None)
             log.info(f"Cache: persistent (SQLite {db_path}) — preloaded {len(rows)} entr"
                      f"{'y' if len(rows)==1 else 'ies'}")
@@ -2899,6 +2903,8 @@ class ResponseCache:
 
     def set(self, payload: dict, data: dict, ns: str = "", embedding=None):
         if self.ttl <= 0 or self.max_size <= 0:
+            return
+        if reasoning_policy.has_private_state(data.get("choices", [])):
             return
         if isinstance(embedding, dict):
             embedding = {**embedding, "signature": self._semantic_signature(payload)}
@@ -5096,6 +5102,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
     # Mixed/default overrides can change candidate policy. Keep diagnostics bound
     # to the actual attempt by not caching this first strict-policy release.
     reasoning_cache = (not (has_request_context() and getattr(g, "show_reasoning_summary", False))
+                       and not reasoning_policy.has_private_state(payload.get("messages", []))
                        and not control.get("native") and control.get("level", "auto") == "auto"
                        and (control.get("level") == "auto" or
                             all(v == "auto" for v in [reasoning_config["default"],
@@ -6844,6 +6851,7 @@ def status():
     return jsonify({
         "providers": provider_stats,
         "reasoning_config": _REASONING_CONFIG,
+        "session_limits": _session_limits() if _MANAGED_SESSIONS else None,
         "reasoning_models": _reasoning_models(scoped=False),
         "context_window": _CONTEXT_CONFIG["context_window"],
         "context_models": [
@@ -6998,6 +7006,17 @@ def metrics():
          [({}, round(time.time() - START_TIME))])
     emit("hermes_router_providers", "gauge", "Number of configured providers",
          [({}, len(PROVIDERS))])
+    if _MANAGED_SESSIONS:
+        try:
+            active, states, size = store.metrics()
+        except sqlite3.Error:
+            emit("hermes_router_session_store_up", "gauge", "Session database readable", [({}, 0)])
+        else:
+            emit("hermes_router_session_store_up", "gauge", "Session database readable", [({}, 1)])
+            emit("hermes_router_sessions", "gauge", "Unexpired managed sessions", [({}, active)])
+            emit("hermes_router_session_turns", "gauge", "Stored turns in unexpired sessions",
+                 [({"state": state}, count) for state, count in states.items()])
+            emit("hermes_router_session_db_bytes", "gauge", "Allocated SQLite database bytes", [({}, size)])
 
     req, errs, lat, brk = [], [], [], []
     for p in PROVIDERS:
@@ -7097,6 +7116,34 @@ if _MANAGED_SESSIONS:
         max_turns=_session_setting("HR_SESSION_MAX_TURNS", 100, 200),
     )
     register_session_routes(session_api, store, _auth_check, _caller_token, _managed_session_completion)
+
+    def _session_limits():
+        return {"retention_days": store.ttl_seconds // 86400, "max_per_key": store.max_per_key,
+                "max_turns": store.max_turns}
+
+    @app.post("/v1/config/session-limits")
+    @_locked_access
+    def configure_session_limit():
+        err = _admin_check()
+        if err:
+            return err
+        body = request.get_json(silent=True)
+        options = {"retention_days": ("HR_SESSION_RETENTION_DAYS", "ttl_seconds", 365, 86400),
+                   "max_per_key": ("HR_SESSION_MAX_PER_KEY", "max_per_key", 1000, 1),
+                   "max_turns": ("HR_SESSION_MAX_TURNS", "max_turns", 200, 1)}
+        if not isinstance(body, dict) or len(body) != 1 or set(body) - options.keys():
+            return jsonify(error="Supply one session limit"), 400
+        name, value = next(iter(body.items()))
+        env_name, attr, maximum, multiplier = options[name]
+        if type(value) is not int or not 1 <= value <= maximum:
+            return jsonify(error=f"Enter a whole number between 1 and {maximum}"), 400
+        try:
+            _env_write_line(env_name, str(value))
+        except OSError:
+            return jsonify(error="Could not save the session limit"), 500
+        os.environ[env_name] = str(value)
+        setattr(store, attr, value * multiplier)
+        return jsonify(_session_limits())
     app.register_blueprint(session_api, url_prefix="/v1/sessions")
     _SESSIONS_HTML = Path(__file__).with_name("sessions.html").read_text(encoding="utf-8")
 

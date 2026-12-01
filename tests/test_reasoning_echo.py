@@ -116,6 +116,22 @@ def test_strip_response_default_still_strips():
     assert "reasoning_content" not in data["choices"][0]["message"]
 
 
+def test_private_echo_skips_cache_and_discards_legacy_entry(tmp_path):
+    path = tmp_path / "cache.db"
+    cache = router.ResponseCache(persist=True, db_path=str(path))
+    payload = {"messages": [{"role": "user", "content": "hello"}]}
+    response = {"choices": [{"message": {"content": "answer", "reasoning_content": "private"}}]}
+    cache.set(payload, response)
+    assert cache.get(payload) is None
+    assert cache._db.execute("SELECT count(*) FROM cache").fetchone()[0] == 0
+    cache._db_upsert(cache._hash(payload), response, router.time.time(), "", None)
+    cache.close_store()
+    cache = router.ResponseCache(persist=True, db_path=str(path))
+    assert cache.get(payload) is None
+    assert cache._db.execute("SELECT count(*) FROM cache").fetchone()[0] == 0
+    cache.close_store()
+
+
 class _StreamResp:
     def __init__(self, payload_bytes):
         self._payload = payload_bytes

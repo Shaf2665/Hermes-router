@@ -27,8 +27,23 @@ def test_unrelated_exit_does_not_record_rate_limit(tmp_path, error):
     assert not list(tmp_path.iterdir())
 
 
-def test_supervised_rate_limit_only_offers_manual_review(monkeypatch, capsys):
+def test_lifecycle_only_changes_owned_marker(monkeypatch, tmp_path, capsys):
+    config = tmp_path / "bridge.json"
+    config.write_text("preserve me")
+    monkeypatch.setattr(supervisor.hermes_bridge, "config_path", lambda: config)
+    assert supervisor.main(["status"]) == 0
+    assert capsys.readouterr().out.strip() == "disabled"
+    assert supervisor.main(["launch"]) == 2
+    for command in ("enable", "enable", "disable", "enable", "uninstall", "uninstall"):
+        assert supervisor.main([command]) == 0
+    assert config.read_text() == "preserve me"
+    assert list(tmp_path.iterdir()) == [config]
+
+
+def test_supervised_rate_limit_only_offers_manual_review(monkeypatch, capsys, tmp_path):
     called = []
+    monkeypatch.setattr(supervisor.hermes_bridge, "config_path", lambda: tmp_path / "bridge.json")
+    assert supervisor.main(["enable"]) == 0
     monkeypatch.setenv(supervisor.hermes_bridge.KEY_ENV, "test-key")
 
     def launch(args, env, settings):

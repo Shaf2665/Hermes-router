@@ -553,6 +553,21 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
       </section>
 <section class="page" id="page-settings"><div class="page-heading"><h2>Settings</h2><p>Optional features, instances and application access.</p></div><div class="config-form"><label for="theme">Appearance</label><select id="theme" onchange="document.documentElement.dataset.theme=this.value"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
         <div class="panel">
+          <div id="session-limits" hidden>
+            <div class="panel-header"><span class="panel-title">Saved conversations</span></div>
+            <form class="panel-body pad config-form" onsubmit="saveSessionLimit(event)">
+              <label for="session-setting">Limit to change</label>
+              <select id="session-setting" onchange="showSessionLimit()">
+                <option value="retention_days">Days to keep new sessions</option>
+                <option value="max_per_key">Sessions per application key</option>
+                <option value="max_turns">Turns per session</option>
+              </select>
+              <label for="session-value">Limit</label>
+              <input id="session-value" required type="number" min="1" step="1">
+              <button class="btn primary" type="submit">Save limit</button>
+              <span id="session-limit-msg" role="status"></span>
+            </form>
+          </div>
           <div class="panel-header"><span class="panel-title">Context length</span></div>
           <div class="panel-body pad config-form">
             <label for="context-window">Minimum model context</label>
@@ -1163,6 +1178,9 @@ function renderAll() {
     renderAddons();
     renderContextSettings();
     renderReasoningSettings();
+    const limitsPanel = document.getElementById('session-limits');
+    if (limitsPanel.hidden && statusData?.session_limits) showSessionLimit();
+    limitsPanel.hidden = !statusData?.session_limits;
     renderKeys();
     renderAccessKeys();
     renderModelCaps();
@@ -1734,6 +1752,32 @@ function renderAddons() {
 }
 // Context limits are owned by the router; all saves go through its admin boundary.
 let reasoningSaving = false;
+function showSessionLimit() {
+    const name = document.getElementById('session-setting').value;
+    const input = document.getElementById('session-value');
+    input.value = statusData.session_limits[name];
+    input.max = {retention_days: 365, max_per_key: 1000, max_turns: 200}[name];
+}
+async function saveSessionLimit(event) {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    try {
+        const name = document.getElementById('session-setting').value;
+        const value = document.getElementById('session-value').valueAsNumber;
+        const response = await adminFetch('/v1/config/session-limits', {method: 'POST',
+            headers: {'Content-Type':'application/json'}, body: JSON.stringify({[name]: value})});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiError(data) || 'Could not save the session limit.');
+        statusData.session_limits = data;
+        showSessionLimit();
+        setMsg('session-limit-msg', 'Limit saved.', true);
+    } catch (error) {
+        setMsg('session-limit-msg', error.message, false);
+    } finally {
+        button.disabled = false;
+    }
+}
 function renderReasoningSettings() {
     const config = statusData?.reasoning_config;
     if (!config || reasoningSaving) return;

@@ -3,8 +3,14 @@
 Run the supervisor from the directory you want Claude Code to use:
 
 ```sh
+python plugins/hermes-router/addons/claude-auto-bridge/supervisor.py enable
 python plugins/hermes-router/addons/claude-auto-bridge/supervisor.py launch
 ```
+
+Use `status` to inspect the local setting. Use `disable` or `uninstall` to
+remove the add-on's enable marker and stop accepting hook events. Exit any
+open supervised Claude session normally to release its temporary settings.
+The marker lives beside the bridge configuration and contains no credentials.
 
 Use an official Claude Code build supporting `--session-id`, process-local
 `--settings`, and exec-form StopFailure command hooks. Python 3.10 or later

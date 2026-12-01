@@ -57,12 +57,26 @@ def supervise():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("launch", "hook"))
+    parser.add_argument("command", choices=("enable", "disable", "status", "uninstall", "launch", "hook"))
     args = parser.parse_args(argv)
-    if args.command == "hook":
-        record_event(sys.stdin.buffer.read(MAX_EVENT_BYTES + 1), os.environ)
-        return 0
+    marker = hermes_bridge.config_path().with_name("claude-supervisor.enabled")
     try:
+        if args.command == "enable":
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch(mode=0o600, exist_ok=True)
+            return 0
+        if args.command in ("disable", "uninstall"):
+            marker.unlink(missing_ok=True)
+            return 0
+        if args.command == "status":
+            print("enabled" if marker.is_file() else "disabled")
+            return 0
+        if args.command == "hook":
+            if marker.is_file():
+                record_event(sys.stdin.buffer.read(MAX_EVENT_BYTES + 1), os.environ)
+            return 0
+        if not marker.is_file():
+            raise ValueError("Claude supervisor is disabled. Run the supervisor with 'enable' first.")
         return supervise()
     except KeyboardInterrupt:
         return 130

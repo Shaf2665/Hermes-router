@@ -56,6 +56,20 @@ def test_metadata_lifecycle_and_ownership(tmp_path):
     assert c.get(url, headers=first).status_code == 404
 
 
+def test_metrics_exclude_expired_sessions(tmp_path, monkeypatch):
+    monkeypatch.setattr("session_store.time.time", lambda: 100)
+    store = SessionStore(tmp_path / "sessions.db", ttl_seconds=5)
+    item = store.create("private key", "private title", {})
+    seq, _ = store.begin_turn("private key", item["id"], "retry", {"content": "private input"}, None)
+    count, states, size = store.metrics()
+    assert (count, states) == (1, {"pending": 1, "committed": 0, "failed": 0})
+    assert size > 0
+    store.finish_turn("private key", item["id"], seq)
+    assert store.metrics()[1]["failed"] == 1
+    monkeypatch.setattr("session_store.time.time", lambda: 105)
+    assert store.metrics()[:2] == (0, {"pending": 0, "committed": 0, "failed": 0})
+
+
 def test_expiry_pagination_and_atomic_quota(tmp_path, monkeypatch):
     monkeypatch.setattr("session_store.time.time", lambda: 100)
     store = SessionStore(tmp_path / "sessions.db", ttl_seconds=10, max_per_key=2)
@@ -92,6 +106,13 @@ assert response.status_code == EXPECTED, response.status_code
 if EXPECTED == 200:
     admin = {'Authorization': 'Bearer sk-test-admin'}
     app = {'Authorization': 'Bearer sk-test'}
+    path = '/v1/config/session-limits'
+    assert client.post(path, headers=app, json={'retention_days': 10}).status_code in (401, 403)
+    assert client.post(path, headers=admin, json={'retention_days': 0}).status_code == 400
+    assert client.post(path, headers=admin, json={'retention_days': 10}).json['retention_days'] == 10
+    assert router.store.ttl_seconds == 864000
+    assert router._env_read_line('HR_SESSION_RETENTION_DAYS') == '10'
+    assert 'hermes_router_session_store_up 1' in client.get('/metrics', headers=admin).text
     assert client.get('/v1/sessions', headers=admin).status_code == 401
     created = client.post('/v1/sessions', headers=app, json={})
     assert created.status_code == 201
@@ -172,7 +193,8 @@ if EXPECTED == 200:
     assert client.get('/v1/sessions/' + created.json['id'], headers=app).status_code == 401
 """.replace("EXPECTED", "200" if enabled == "1" else "404")],
         env={**os.environ, "PYTHONPATH": str(root), "HR_MANAGED_SESSIONS": enabled,
-             "HR_SESSION_DB": str(db), "HR_USAGE_DB": str(tmp_path / "usage.db")},
+             "HR_SESSION_DB": str(db), "HR_USAGE_DB": str(tmp_path / "usage.db"),
+             "HR_ENV_FILE": str(tmp_path / ".env")},
         cwd=tmp_path, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stderr
