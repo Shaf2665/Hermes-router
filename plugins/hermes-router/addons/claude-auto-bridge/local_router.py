@@ -87,9 +87,10 @@ def start_process(port):
     env = {key: os.environ[key] for key in allowed if key in os.environ}
     if windows:
         system = Path(os.environ["SystemRoot"]) / "System32"
-        shell = system / "WindowsPowerShell/v1.0/powershell.exe"
-        args = [str(shell), "-NoProfile", "-NonInteractive", "-File", str(entry), "-Port", str(port)]
-        env["PATH"] = str(system)
+        # start.ps1 sets cwd, HOST and PORT and executes exactly this venv
+        # entry point. Run it directly to retain the real server process handle.
+        args = [str(python), str(INSTALL / "router.py")]
+        env.update(PATH=str(system), PATHEXT=".COM;.EXE;.BAT;.CMD", ComSpec=str(system / "cmd.exe"))
         options = {"creationflags": subprocess.CREATE_NO_WINDOW}
     else:
         args = ["/bin/bash", str(entry), "start"]

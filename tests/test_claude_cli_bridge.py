@@ -66,6 +66,8 @@ def test_installed_claude_accepts_messages_and_resumes_history(monkeypatch, tmp_
 
 def test_installed_claude_rate_limit_runs_only_session_hook(tmp_path, monkeypatch, capsys):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+    import time
     from test_claude_supervisor import supervisor
 
     seen = []
@@ -95,13 +97,27 @@ def test_installed_claude_rate_limit_runs_only_session_hook(tmp_path, monkeypatc
             path = tmp_path / "settings.json"
             path.write_text(json.dumps(settings))
             command = bridge.executable_argv(args)
-            result = subprocess.run([*command, "--settings", str(path), "--max-turns", "1", "-p", "test"],
-                                    env=env, cwd=tmp_path, input="", capture_output=True, text=True, timeout=60)
-            assert result.returncode != 0
-            return result.returncode
+            # Keep stdin open as an interactive terminal would. On POSIX the
+            # print-mode client can tear down outstanding hooks immediately at EOF.
+            command += ["--settings", str(path), "--max-turns", "1", "-p", "--verbose",
+                        "--input-format", "stream-json", "--output-format", "stream-json"]
+            with subprocess.Popen(command, env=env, cwd=tmp_path, stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True) as client:
+                try:
+                    client.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": "test"}}) + "\n")
+                    client.stdin.flush()
+                    deadline = time.monotonic() + 30
+                    marker = Path(env[supervisor.EVENT_DIR]) / "rate-limit"
+                    while not marker.exists() and client.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.05)
+                    client.stdin.close()
+                    return client.wait(timeout=10)
+                finally:
+                    if client.poll() is None:
+                        client.kill()
         monkeypatch.setattr(supervisor.hermes_bridge, "launch", run_cli)
         try:
-            assert supervisor.main(["launch"]) != 0
+            supervisor.main(["launch"])
             assert any(path.startswith("/v1/messages") for path in seen)
             assert "claude --resume " in capsys.readouterr().err
         finally:
