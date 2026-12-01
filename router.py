@@ -27,7 +27,7 @@ import json, os, time, threading, logging, hashlib, hmac, itertools, re, sqlite3
 from pathlib import Path
 from functools import wraps
 from collections import deque, OrderedDict, defaultdict
-from flask import Flask, request, jsonify, Response, stream_with_context, redirect, g, has_request_context
+from flask import Blueprint, Flask, request, jsonify, Response, stream_with_context, redirect, g, has_request_context
 from urllib.parse import urlparse, urlunparse
 from provider_catalog import PROVIDER_PRESETS, ADDITIONAL_DEFAULTS
 import context_policy
@@ -4447,6 +4447,17 @@ def _auth_check():
         g.caller_scope = set(scope) if scope is not None else None
         models = KEY_MODEL_SCOPE.get(token)
         g.caller_models = set(models) if models is not None else None
+
+
+if os.environ.get("HR_MANAGED_SESSIONS") == "1":
+    from session_api import register_session_routes
+    from session_store import SessionStore
+
+    session_path = Path(os.environ.get("HR_SESSION_DB") or
+                        Path(key_usage.path).with_name("sessions.db"))
+    session_api = Blueprint("managed_sessions", __name__)
+    register_session_routes(session_api, SessionStore(session_path), _auth_check, _caller_token)
+    app.register_blueprint(session_api, url_prefix="/v1/sessions")
 
 
 def _caller_limits():
