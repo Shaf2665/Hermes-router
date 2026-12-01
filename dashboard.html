@@ -553,6 +553,13 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
       </section>
 <section class="page" id="page-settings"><div class="page-heading"><h2>Settings</h2><p>Optional features, instances and application access.</p></div><div class="config-form"><label for="theme">Appearance</label><select id="theme" onchange="document.documentElement.dataset.theme=this.value"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
         <div class="panel">
+          <div class="panel-body pad config-form">
+            <label for="managed-toggle">Save conversations on this router</label>
+            <select id="managed-toggle" onchange="saveManagedToggle()" disabled>
+              <option value="0">Disabled</option><option value="1">Enabled</option>
+            </select>
+            <span id="managed-msg" role="status"></span>
+          </div>
           <div id="session-limits" hidden>
             <div class="panel-header"><span class="panel-title">Saved conversations</span></div>
             <form class="panel-body pad config-form" onsubmit="saveSessionLimit(event)">
@@ -561,6 +568,9 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
                 <option value="retention_days">Days to keep new sessions</option>
                 <option value="max_per_key">Sessions per application key</option>
                 <option value="max_turns">Turns per session</option>
+                <option value="max_per_project">Sessions per project and key</option>
+                <option value="max_message_chars">Characters per input message</option>
+                <option value="max_db_mib">Database size in MiB (0 for unlimited)</option>
               </select>
               <label for="session-value">Limit</label>
               <input id="session-value" required type="number" min="1" step="1">
@@ -1179,6 +1189,13 @@ function renderAll() {
     renderContextSettings();
     renderReasoningSettings();
     const limitsPanel = document.getElementById('session-limits');
+    const toggle = document.getElementById('managed-toggle');
+    if (!managedToggleSaving && typeof statusData?.managed_sessions_configured === 'boolean') {
+        toggle.disabled = false;
+        toggle.value = statusData.managed_sessions_configured ? '1' : '0';
+        if (statusData.managed_sessions_configured !== statusData.managed_sessions_enabled)
+            setMsg('managed-msg', 'Restart the router to apply.', true);
+    }
     if (limitsPanel.hidden && statusData?.session_limits) showSessionLimit();
     limitsPanel.hidden = !statusData?.session_limits;
     renderKeys();
@@ -1752,11 +1769,31 @@ function renderAddons() {
 }
 // Context limits are owned by the router; all saves go through its admin boundary.
 let reasoningSaving = false;
+let managedToggleSaving = false;
+async function saveManagedToggle() {
+    const toggle = document.getElementById('managed-toggle');
+    managedToggleSaving = toggle.disabled = true;
+    try {
+        const response = await adminFetch('/v1/config/managed-sessions', {method: 'POST',
+            headers: {'Content-Type':'application/json'}, body: JSON.stringify({enabled: toggle.value === '1'})});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiError(data) || 'Could not save settings.');
+        statusData.managed_sessions_configured = data.enabled;
+        setMsg('managed-msg', data.restart_required ? 'Restart the router to apply.' : 'Saved.', true);
+    } catch (error) {
+        toggle.value = statusData.managed_sessions_configured ? '1' : '0';
+        setMsg('managed-msg', error.message, false);
+    } finally {
+        managedToggleSaving = toggle.disabled = false;
+    }
+}
 function showSessionLimit() {
     const name = document.getElementById('session-setting').value;
     const input = document.getElementById('session-value');
     input.value = statusData.session_limits[name];
-    input.max = {retention_days: 365, max_per_key: 1000, max_turns: 200}[name];
+    input.min = name === 'max_db_mib' ? 0 : 1;
+    input.max = {retention_days: 365, max_per_key: 1000, max_turns: 200,
+                 max_per_project: 1000, max_message_chars: 16384, max_db_mib: 65535}[name];
 }
 async function saveSessionLimit(event) {
     event.preventDefault();

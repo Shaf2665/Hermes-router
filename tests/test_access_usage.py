@@ -111,6 +111,9 @@ def test_budget_candidate_unknown_prices_and_multiple_outputs(monkeypatch):
     monkeypatch.setitem(router.KEY_LIMITS, 'sk-test', {'cost_per_day': 1})
     with router.app.test_request_context(headers=APP):
         assert not router._budget_candidate_allowed({'name': 'openai'}, 'unknown-2026-model', {'max_tokens': 20})
+        for protocol in ("anthropic", "codex"):
+            assert not router._budget_candidate_allowed(
+                {"name": "gateway-alias", "protocol": protocol}, "gpt-4o-mini", {"max_tokens": 20})
         assert router._budget_candidate_allowed({'name': 'openai'}, 'gpt-4o-mini', {'max_tokens': 20})
     response = router.app.test_client().post('/v1/chat/completions', headers=APP,
                 json={'messages': [{'role': 'user', 'content': 'hi'}], 'max_tokens': 20, 'n': 5})

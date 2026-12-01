@@ -491,9 +491,17 @@ def test_sessions_dashboard_uses_app_key_and_renders_transcripts_as_text(router_
     page.get_by_role("button", name="Load sessions").click()
     page.get_by_label("Session", exact=True).select_option(session_id)
     expect(page.locator("#turns")).to_contain_text(HOSTILE)
+    page.get_by_label("Search by title, project or session ID").fill(session_id)
+    page.get_by_role("button", name="Search", exact=True).click()
+    page.get_by_label("Session", exact=True).select_option(session_id)
+    expect(page.locator("#metadata")).to_contain_text(session_id)
+    page.get_by_label("Continue the conversation").fill("Continue from the saved turn")
+    page.get_by_label("Maximum output tokens").fill("16")
+    page.get_by_role("button", name="Send message", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("Turn saved.")
     assert page.evaluate("window.hermesXss") is None
     assert page.evaluate("localStorage.length") == 0
-    page.get_by_label("Title").fill("Updated")
+    page.get_by_label("Title", exact=True).fill("Updated")
     page.get_by_role("button", name="Save title").click()
     expect(page.get_by_role("status")).to_have_text("Title saved.")
     with page.expect_download() as exported:
