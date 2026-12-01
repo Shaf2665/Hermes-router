@@ -334,3 +334,45 @@ def test_explicit_reasoning_preserves_tools(route, monkeypatch, name):
         assert len(sent) == 2
         field = "thinking" if name in {"anthropic", "deepseek"} else "reasoning_effort"
         assert sent[0][1]["json"][field] == sent[1][1]["json"][field]
+
+@pytest.mark.parametrize("endpoint", ["/v1/responses", "/v1/messages"])
+def test_native_client_wire_ids_round_trip(route, monkeypatch, endpoint):
+    ordered, sent = route
+    ordered.append(provider("anthropic"))
+    monkeypatch.setattr(router, "_model_has_confirmed_tool_support", lambda *_: True)
+    monkeypatch.setattr(router, "_context_limits", lambda *_: {"context_window": 128000, "max_output_tokens": 8192})
+    headers = {"Authorization": "Bearer sk-test", "X-Hermes-Reasoning": "low"}
+    client = router.app.test_client()
+    if endpoint == "/v1/responses":
+        tool = {"type": "function", "name": "weather", "parameters": {"type": "object"}}
+        body = {"tools": [tool], "input": [{"role": "user", "content": "Weather?"}]}
+    else:
+        body = {"tools": [{"name": "weather", "input_schema": {"type": "object"}}],
+                "messages": [{"role": "user", "content": "Weather?"}], "max_tokens": 4096}
+    first = client.post(endpoint, headers=headers, json=body)
+    assert first.status_code == 200, first.json
+    assert first.headers["Cache-Control"] == "no-store"
+    if endpoint == "/v1/responses":
+        call = first.json["output"][0]
+        body["input"].extend([call, {"type": "function_call_output", "call_id": call["call_id"], "output": "sunny"}])
+    else:
+        content = first.json["content"]
+        body["messages"].extend([{"role": "assistant", "content": content}, {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": content[0]["id"], "content": "sunny"}]}])
+    second = client.post(endpoint, headers=headers, json=body)
+    assert second.status_code == 200, second.json
+    assert "Sunny" in second.text and SECRET not in second.text
+    assert sent[1][1]["json"]["messages"][1]["content"][0]["thinking"] == SECRET
+
+
+def test_invalid_streamed_tool_arguments_emit_no_reference(route, monkeypatch):
+    ordered, _ = route
+    ordered.append(provider("deepseek"))
+    msg = {"reasoning_content": SECRET, "tool_calls": [{**CALL, "function": {"name": "weather", "arguments": "{"}}]}
+    wire = event({"choices": [{"delta": msg, "finish_reason": "tool_calls"}]}) + b"data: [DONE]\n\n"
+    resp = Mock(status_code=200, iter_content=Mock(return_value=[wire]))
+    monkeypatch.setattr(router._HTTP, "post", Mock(return_value=resp))
+    result = router._route_completion({"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS}, True)
+    public = b"".join(result[1]).decode()
+    assert "reasoning_incomplete" in public and tc.PREFIX not in public and SECRET not in public
+    assert not router._continuations.turns

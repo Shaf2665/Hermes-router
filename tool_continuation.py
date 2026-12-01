@@ -28,8 +28,12 @@ def digest(value):
 
 def _portable(msg):
     out = {"role": msg.get("role"), "content": msg.get("content") or ""}
-    if "tool_call_id" in msg:
-        out["tool_call_id"] = msg["tool_call_id"]
+    for key, value in msg.items():
+        if value is not None and key not in {"role", "content", "tool_calls", "hermes_continuation",
+                                              "hermes_reasoning_summary", "extra_content"}:
+            out[key] = value
+    if msg.get("extra_content") not in (None, {}, {"google": {}}):
+        out["extra_content"] = msg["extra_content"]
     if msg.get("tool_calls"):
         calls = []
         for call in msg["tool_calls"]:
@@ -45,8 +49,14 @@ def _portable(msg):
     return out
 
 
-def prefix(messages, tools):
-    return digest(([_portable(msg) for msg in messages], tools or []))
+def prefixes(messages, tools):
+    # Fixed-length message digests make every prefix available in one pass.
+    state = hashlib.sha256(digest(tools or []))
+    result = [state.digest()]
+    for msg in messages:
+        state.update(digest(_portable(msg)))
+        result.append(state.digest())
+    return result
 
 
 def destination(provider, model):
@@ -102,6 +112,12 @@ class Vault:
                 or any(not isinstance(c.get("id"), str) or not c["id"] for c in calls)
                 or len({c["id"] for c in calls}) != len(calls)):
             raise ContinuationError()
+        for call in calls:
+            fn = call.get("function") or {}
+            if (call.get("type", "function") != "function" or not isinstance(fn.get("name"), str)
+                    or not fn["name"] or not isinstance(fn.get("arguments"), str)
+                    or not isinstance(json.loads(fn["arguments"]), dict)):
+                raise ContinuationError()
         native = copy.deepcopy(native)
         token = PREFIX + secrets.token_urlsafe(24)
         ids = {}
@@ -112,7 +128,7 @@ class Vault:
         if not calls:
             public["hermes_continuation"] = token
         key = digest(token)
-        turn = Turn(owner, origin, prefix(messages, tools), digest(_portable(public)),
+        turn = Turn(owner, origin, prefixes(messages, tools)[-1], digest(_portable(public)),
                     native, ids, key, time.monotonic() + self.ttl, size, ready, credential)
         with self.lock:
             self._prune(size)
@@ -135,6 +151,9 @@ class Vault:
         """Restore prior completed turns only when sending to their exact origin."""
         end = max((i for i, msg in enumerate(messages) if msg.get("role") == "user"), default=0)
         past = {}
+        if not end or not (session or any(msg.get("tool_calls") or msg.get("hermes_continuation") for msg in messages[:end])):
+            return past
+        fingerprints = prefixes(messages[:end], tools)
         with self.lock:
             self._prune()
             for index, msg in enumerate(messages[:end]):
@@ -151,12 +170,12 @@ class Vault:
                 elif session:
                     # Some SDKs transmit only standard message fields. An explicit
                     # session can recover a text-only answer by its exact transcript.
-                    turn = self.answers.get((owner, origin, prefix(messages[:index], tools), digest(_portable(msg))))
+                    turn = self.answers.get((owner, origin, fingerprints[index], digest(_portable(msg))))
                 else:
                     continue
                 if (turn and turn.ready and turn.owner == owner and turn.origin == origin
                         and (not turn.ids or turn.used) and turn.assistant == digest(_portable(msg))
-                        and turn.prefix == prefix(messages[:index], tools)):
+                        and turn.prefix == fingerprints[index]):
                     past[index] = turn
         return past
 
@@ -164,6 +183,9 @@ class Vault:
         # Only the current chain of tool invocations needs private history.
         start = max((i + 1 for i, msg in enumerate(messages)
                      if msg.get("role") == "user"), default=0)
+        if not any(msg.get("tool_calls") or msg.get("tool_call_id") for msg in messages[start:]):
+            return {}
+        fingerprints = prefixes(messages, tools)
         turns = {}
         pending = None
         final = None
@@ -193,7 +215,7 @@ class Vault:
                 turn = self.turns.get(digest(refs[0].rsplit("_", 1)[0]))
                 if (not turn or not turn.ready or turn.owner != owner or list(turn.ids) != refs
                         or (origin and origin != turn.origin)
-                        or turn.prefix != prefix(messages[:idx], tools)
+                        or turn.prefix != fingerprints[idx]
                         or turn.assistant != digest(_portable(msg))):
                     raise ContinuationError()
                 turns[idx] = turn

@@ -3150,7 +3150,8 @@ def _publish_tool_state(raw, contract, owner, origin, payload, summarize=False, 
         public.pop("hermes_continuation", None)
         if public.get("tool_calls") and choice.get("finish_reason") != "tool_calls":
             raise continuity.ContinuationError()
-        if not public.get("tool_calls") and contract != "echo":
+        if not public.get("tool_calls") and (contract != "echo" or choice.get("finish_reason") != "stop"
+                                             or not public.get("content")):
             continue
         if native_anthropic:
             state = raw["content"]
@@ -3250,8 +3251,10 @@ def _completion_has_output(data: dict) -> bool:
 def _streaming_generator(resp: requests.Response):
     """Strip private state from each complete SSE data line before publishing it."""
     def sanitize(line):
-        if not line.strip() or line.strip() == b"data: [DONE]":
-            return line + b"\n"
+        if not line.strip():
+            return b"\n"
+        if line.startswith(b"data:") and line[5:].strip() == b"[DONE]":
+            return b"data: [DONE]\n"
         if line.startswith(b"data:"):
             try:
                 event = reasoning_policy.public_output(json.loads(line[5:]))
