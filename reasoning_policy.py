@@ -56,8 +56,8 @@ def request_control(payload, header):
         efforts.append(payload["reasoning_effort"])
     if "reasoning" in payload:
         value = payload["reasoning"]
-        # Codex CLI always sends summary. Hermes never returns summaries, so it is
-        # accepted as a display hint and dropped by native_fields().
+        # Codex CLI sends summary as a display hint. It is accepted but is
+        # independent of Hermes chat summary opt-in and never forwarded.
         if not isinstance(value, dict) or not value or set(value) - {"effort", "summary"}:
             invalid("reasoning supports only effort and summary")
         if "effort" in value:
@@ -121,13 +121,19 @@ def resolve(config, control, provider, model):
     return {**control, "level": level, "strict": level != "auto" or bool(control.get("native"))}
 
 
+PRIVATE_FIELDS = frozenset({
+    "reasoning_content", "reasoning", "thinking", "think", "signature",
+    "thought_signature", "thoughtSignature", "encrypted_content",
+})
+PRIVATE_BLOCKS = ("thinking", "redacted_thinking", "reasoning", "think")
+
+
 def has_private_state(value):
     if isinstance(value, list):
         return any(has_private_state(v) for v in value)
     if not isinstance(value, dict):
         return False
-    if (set(value) & {"reasoning_content", "reasoning", "thinking", "signature", "thought_signature", "encrypted_content"}
-            or value.get("type") in ("thinking", "redacted_thinking", "reasoning", "think")):
+    if PRIVATE_FIELDS.intersection(value) or value.get("type") in PRIVATE_BLOCKS:
         return True
     return any(has_private_state(v) for v in value.values())
 
@@ -136,10 +142,9 @@ def public_output(value):
     """Remove provider-private fields, including nested content/signature blocks."""
     if isinstance(value, list):
         return [public_output(v) for v in value if not (isinstance(v, dict) and
-                v.get("type") in ("thinking", "redacted_thinking", "reasoning", "think"))]
+                v.get("type") in PRIVATE_BLOCKS)]
     if isinstance(value, dict):
-        return {k: public_output(v) for k, v in value.items() if k not in {
-            "reasoning_content", "reasoning", "thinking", "think", "signature", "thought_signature", "encrypted_content"}}
+        return {k: public_output(v) for k, v in value.items() if k not in PRIVATE_FIELDS}
     return value
 
 

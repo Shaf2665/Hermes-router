@@ -116,6 +116,22 @@ def test_strip_response_default_still_strips():
     assert "reasoning_content" not in data["choices"][0]["message"]
 
 
+def test_private_echo_skips_cache_and_discards_legacy_entry(tmp_path):
+    path = tmp_path / "cache.db"
+    cache = router.ResponseCache(persist=True, db_path=str(path))
+    payload = {"messages": [{"role": "user", "content": "hello"}]}
+    response = {"choices": [{"message": {"content": "answer", "reasoning_content": "private"}}]}
+    cache.set(payload, response)
+    assert cache.get(payload) is None
+    assert cache._db.execute("SELECT count(*) FROM cache").fetchone()[0] == 0
+    cache._db_upsert(cache._hash(payload), response, router.time.time(), "", None)
+    cache.close_store()
+    cache = router.ResponseCache(persist=True, db_path=str(path))
+    assert cache.get(payload) is None
+    assert cache._db.execute("SELECT count(*) FROM cache").fetchone()[0] == 0
+    cache.close_store()
+
+
 class _StreamResp:
     def __init__(self, payload_bytes):
         self._payload = payload_bytes
@@ -244,3 +260,25 @@ def test_failover_to_gateway_rechecks_request_and_response_policy(monkeypatch, s
     output = b"".join(result[1]).decode() if streaming else json.dumps(result[1])
     assert "remove-me" not in output
     assert payload == original
+
+
+def test_private_native_blocks_are_stripped_from_legacy_messages_and_streams():
+    raw = {
+        "role": "assistant",
+        "reasoning_content": "legacy-echo",
+        "thoughtSignature": "private-gemini-signature",
+        "content": [
+            {"type": "redacted_thinking", "data": "private-anthropic-state"},
+            {"type": "reasoning", "text": "private-explanation"},
+            {"type": "text", "text": "answer", "thought_signature": "private-signature"},
+        ],
+    }
+    expected = {"role": "assistant", "reasoning_content": "legacy-echo",
+                "content": [{"type": "text", "text": "answer"}]}
+    message = copy.deepcopy(raw)
+    router._strip_message(message, keep_reasoning=True)
+    assert message == expected
+    # Some gateways omit the space after data: or the final line break.
+    wire = b"data:" + json.dumps({"choices": [{"delta": raw}]}).encode()
+    result = b"".join(router._streaming_generator(_StreamResp(wire), keep_reasoning=True))
+    assert json.loads(result[5:])["choices"][0]["delta"] == expected

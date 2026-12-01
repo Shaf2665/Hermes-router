@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermes Router Sessions</title>
+<style nonce="__SESSION_NONCE__">
+:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+body { max-width: 68rem; margin: 3rem auto; padding: 0 1rem; }
+fieldset { border: 1px solid GrayText; padding: 1rem; }
+label { display: block; }
+button, input, select { font: inherit; margin: .25rem 0; padding: .35rem .5rem; }
+input, select { max-width: 100%; }
+article { border-top: 1px solid GrayText; padding: 1rem 0; overflow-wrap: anywhere; }
+article p { white-space: pre-wrap; }
+#status { min-height: 1.5em; }
+</style>
+</head>
+<body>
+<a href="/dashboard">Hermes Router dashboard</a>
+<h1>Sessions</h1>
+<form id="connect" autocomplete="off">
+  <label for="key">Application key</label>
+  <input id="key" type="password" required>
+  <button>Load sessions</button>
+  <button type="button" id="clear">Clear</button>
+</form>
+<p role="status" id="status"></p>
+<section id="sessions" hidden>
+  <label for="select">Session</label>
+  <select id="select"><option value="">Choose a session</option></select>
+  <button id="more-sessions" hidden>Load more sessions</button>
+  <section id="details" hidden>
+    <p id="metadata"></p>
+    <form id="rename">
+      <label for="title">Title</label>
+      <input id="title" maxlength="200">
+      <button>Save title</button>
+    </form>
+    <button id="export">Export transcript</button>
+    <button id="delete">Delete session</button>
+    <h2>Transcript</h2>
+    <div id="turns"></div>
+    <button id="more-turns" hidden>Load more turns</button>
+  </section>
+</section>
+<script nonce="__SESSION_NONCE__">
+"use strict";
+const el = id => document.getElementById(id);
+const base = "/v1/sessions";
+let key = "", sessionCursor = null, turnCursor = null, generation = 0;
+let selected = null;
+const items = new Map();
+
+function clearDetails() {
+  selected = null;
+  turnCursor = null;
+  el("details").hidden = true;
+  el("metadata").textContent = "";
+  el("title").value = "";
+  el("turns").replaceChildren();
+  el("more-turns").hidden = true;
+}
+function reset() {
+  generation++;
+  key = "";
+  sessionCursor = null;
+  items.clear();
+  clearDetails();
+  el("select").length = 1;
+  el("select").value = "";
+  el("more-sessions").hidden = true;
+  el("sessions").hidden = true;
+  el("status").textContent = "";
+}
+async function api(path, {method = "GET", body} = {}) {
+  const version = generation;
+  const headers = {Authorization: "Bearer " + key};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(base + path, {
+    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+    cache: "no-store", credentials: "omit", redirect: "error",
+  });
+  if (version !== generation) throw new DOMException("Stale request", "AbortError");
+  if (response.status === 401) {
+    reset();
+    throw new Error("Enter a valid application key.");
+  }
+  if (!response.ok) throw new Error("Request failed (HTTP " + response.status + ").");
+  const result = response.status === 204 ? null : await response.json();
+  if (version !== generation) throw new DOMException("Stale request", "AbortError");
+  return result;
+}
+function run(task) {
+  return async event => {
+    if (event) event.preventDefault();
+    try {
+      el("status").textContent = "";
+      await task();
+    } catch (error) {
+      if (error.name !== "AbortError") el("status").textContent = error.message;
+    }
+  };
+}
+async function listSessions() {
+  const page = await api("?limit=25" + (sessionCursor ? "&cursor=" + encodeURIComponent(sessionCursor) : ""));
+  for (const item of page.data) {
+    if (!/^[a-f0-9]{32}$/.test(item.id) || items.has(item.id)) continue;
+    items.set(item.id, item);
+    el("select").add(new Option(item.title || item.id, item.id));
+  }
+  sessionCursor = page.next_cursor;
+  el("more-sessions").hidden = !sessionCursor;
+  el("sessions").hidden = false;
+  if (items.size === 0) el("status").textContent = "No sessions for this key.";
+}
+function displayTurn(turn) {
+  const article = document.createElement("article");
+  const label = document.createElement("strong");
+  const body = document.createElement("p");
+  label.textContent = "Turn " + turn.id + " · " + turn.state;
+  if (turn.output) {
+    const {provider, model, content, usage, omitted_turns, tool_calls} = turn.output;
+    body.textContent = [
+      turn.tool_results ? "Tool results" : "You",
+      turn.tool_results ? JSON.stringify(turn.tool_results, null, 2) : turn.input, "",
+      [provider, model].filter(Boolean).join(" · ") || "Assistant", content,
+      tool_calls ? JSON.stringify(tool_calls, null, 2) : "",
+      usage?.total_tokens === undefined ? "" : usage.total_tokens + " tokens",
+      omitted_turns ? omitted_turns + " earlier turns omitted from inference" : "",
+    ].join("\n");
+  }
+  article.append(label, body);
+  el("turns").append(article);
+}
+async function listTurns() {
+  if (!selected) return;
+  const id = selected;
+  const cursor = turnCursor;
+  const page = await api("/" + id + "/messages?limit=25&cursor=" + (cursor || 0));
+  if (selected !== id || turnCursor !== cursor) return;
+  for (const turn of page.data) displayTurn(turn);
+  turnCursor = page.next_cursor;
+  el("more-turns").hidden = !turnCursor;
+}
+el("connect").addEventListener("submit", run(async () => {
+  reset();
+  key = el("key").value.trim();
+  el("key").value = "";
+  await listSessions();
+}));
+el("key").addEventListener("input", reset);
+el("clear").addEventListener("click", () => { el("key").value = ""; reset(); });
+el("more-sessions").addEventListener("click", run(listSessions));
+el("more-turns").addEventListener("click", run(listTurns));
+el("select").addEventListener("change", run(async () => {
+  generation++;
+  const id = el("select").value;
+  clearDetails();
+  if (!items.has(id)) return;
+  selected = id;
+  const item = await api("/" + id);
+  if (selected !== id) return;
+  el("metadata").textContent = JSON.stringify(item.metadata);
+  el("title").value = item.title;
+  el("details").hidden = false;
+  await listTurns();
+}));
+el("rename").addEventListener("submit", run(async () => {
+  if (!selected) return;
+  const id = selected;
+  const item = await api("/" + id, {method: "PATCH", body: {title: el("title").value}});
+  if (selected !== id) return;
+  const option = Array.from(el("select").options).find(candidate => candidate.value === id);
+  if (option) option.textContent = item.title || id;
+  el("status").textContent = "Title saved.";
+}));
+el("delete").addEventListener("click", run(async () => {
+  if (!selected || !window.confirm("Delete this session and its transcript?")) return;
+  const id = selected;
+  await api("/" + id, {method: "DELETE"});
+  if (selected !== id) return;
+  generation++;
+  const option = Array.from(el("select").options).find(candidate => candidate.value === id);
+  if (option) option.remove();
+  el("select").value = "";
+  items.delete(id);
+  clearDetails();
+  el("status").textContent = "Session deleted.";
+}));
+el("export").addEventListener("click", run(async () => {
+  if (!selected) return;
+  const id = selected;
+  const session = await api("/" + id);
+  const turns = [];
+  let cursor = 0;
+  do {
+    const page = await api("/" + id + "/messages?limit=100&cursor=" + cursor);
+    turns.push(...page.data);
+    cursor = page.next_cursor;
+  } while (cursor);
+  if (selected !== id) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify({session, turns}, null, 2)],
+                                          {type: "application/json"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "hermes-session-" + id + ".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}));
+</script>
+</body>
+</html>

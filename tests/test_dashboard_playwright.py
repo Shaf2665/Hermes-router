@@ -28,7 +28,7 @@ def _free_port():
 
 
 @pytest.fixture
-def router_server(tmp_path):
+def router_server(tmp_path, request):
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -68,6 +68,7 @@ def router_server(tmp_path):
         "AUTO_DISCOVER_MODELS": "0", "REQUEST_LOG_SIZE": "50", "LOG_LEVEL": "WARNING",
         "WORKER_THREADS": "4", "LOCAL_BASE_URL": f"http://127.0.0.1:{upstream.server_port}/v1",
         "LOCAL_MODEL": "test-local",
+        "HR_MANAGED_SESSIONS": "1" if getattr(request, "param", False) else "0",
     })
     log = (tmp_path / "server.log").open("w", encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(ROOT / "router.py")], cwd=tmp_path, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -463,3 +464,43 @@ def test_automatic_free_discovery_save_needs_no_model_selection(router_server, p
     page.locator('#cfg-key-provider').select_option('groq')
     expect(page.locator('#cfg-free-tier-label')).to_be_visible()
     expect(page.locator('#cfg-free-tier')).not_to_be_checked()
+
+
+
+@pytest.mark.parametrize("router_server", [True], indirect=True)
+def test_sessions_dashboard_uses_app_key_and_renders_transcripts_as_text(router_server, page):
+    headers = {"Authorization": "Bearer " + AUTH_KEY}
+    configured = page.request.post(router_server + "/v1/config/context",
+        headers={"Authorization": "Bearer " + ADMIN_KEY}, data={"model_limits": {
+            "local::test-local": {"context_window": 4096, "max_output_tokens": 256},
+        }})
+    assert configured.ok
+    created = page.request.post(router_server + "/v1/sessions", headers=headers,
+                                data={"title": HOSTILE})
+    assert created.status == 201
+    session_id = created.json()["id"]
+    turn = page.request.post(router_server + f"/v1/sessions/{session_id}/messages",
+                             headers={**headers, "Idempotency-Key": "browser-test"},
+                             data={"content": HOSTILE, "max_tokens": 16})
+    assert turn.ok, turn.text()
+    page.goto(router_server + "/sessions")
+    page.get_by_label("Application key").fill(ADMIN_KEY)
+    page.get_by_role("button", name="Load sessions").click()
+    expect(page.get_by_role("status")).to_contain_text("valid application key")
+    page.get_by_label("Application key").fill(AUTH_KEY)
+    page.get_by_role("button", name="Load sessions").click()
+    page.get_by_label("Session", exact=True).select_option(session_id)
+    expect(page.locator("#turns")).to_contain_text(HOSTILE)
+    assert page.evaluate("window.hermesXss") is None
+    assert page.evaluate("localStorage.length") == 0
+    page.get_by_label("Title").fill("Updated")
+    page.get_by_role("button", name="Save title").click()
+    expect(page.get_by_role("status")).to_have_text("Title saved.")
+    with page.expect_download() as exported:
+        page.get_by_role("button", name="Export transcript").click()
+    transcript = json.loads(exported.value.path().read_text())
+    assert transcript["session"]["title"] == "Updated"
+    assert transcript["turns"][0]["input"] == HOSTILE
+    page.get_by_role("button", name="Clear", exact=True).click()
+    expect(page.locator("#turns")).to_be_empty()
+    expect(page.get_by_label("Application key")).to_be_empty()

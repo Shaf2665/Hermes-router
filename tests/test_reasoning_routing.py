@@ -182,6 +182,23 @@ def test_truncated_nonstream_retains_usage_charge(setup, monkeypatch):
     assert settle.call_args.args[1]["completion_tokens"] == 20
 
 
+@pytest.mark.parametrize("choice", [None, {"message": "bad shape"}])
+def test_malformed_nonstream_returns_error_without_retry(setup, monkeypatch, choice):
+    client, sent, _ = setup
+    upstream = router._HTTP.post
+
+    def changed(url, **kwargs):
+        response = upstream(url, **kwargs)
+        response.json.return_value["choices"].append(choice)
+        return response
+
+    monkeypatch.setattr(router._HTTP, "post", changed)
+    response = chat(client, {"X-Hermes-Reasoning": "low"})
+    assert response.status_code == 502
+    assert response.json["error"]["code"] == "reasoning_incomplete"
+    assert len(sent) == 1
+
+
 def test_scope_and_disabled_model_cannot_be_bypassed(setup, monkeypatch):
     client, sent, _ = setup
     monkeypatch.setitem(router.KEY_PROVIDER_SCOPE, "sk-test", {"groq"})
@@ -279,3 +296,49 @@ def test_settings_reload_and_invalid_startup_fail_closed(setup, tmp_path):
     process = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=15)
     assert process.returncode != 0
     assert "Invalid reasoning default" in process.stderr
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_opt_in_anthropic_summary_uses_native_display_without_exposing_signature(setup, monkeypatch, streaming):
+    client, sent, providers = setup
+    provider = {"name": "anthropic", "protocol": "anthropic", "model": "claude-sonnet-4-6",
+                "base_url": "https://api.anthropic.com", "keys": ["key"]}
+    providers.append(provider)
+    upstream = router._HTTP.post
+
+    def respond(url, **kwargs):
+        response = upstream(url, **kwargs)
+        if url.endswith("/v1/messages"):
+            response.json.return_value = {
+                "content": [{"type": "thinking", "thinking": "public summary", "signature": "PRIVATE"},
+                            {"type": "text", "text": "answer"}],
+                "stop_reason": "end_turn",
+            }
+            events = [
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}},
+                {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "thinking_delta", "thinking": "public summary"}},
+                {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "signature_delta", "signature": "PRIVATE"}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "content_block_delta", "index": 1,
+                 "delta": {"type": "text_delta", "text": "answer"}},
+                {"type": "message_stop"},
+            ]
+            response.iter_content.return_value = iter(
+                ("data: " + json.dumps(event) + "\n\n").encode() for event in events
+            )
+        return response
+
+    monkeypatch.setattr(router._HTTP, "post", respond)
+    headers = {"X-Hermes-Reasoning": "low", "X-Hermes-Reasoning-Summary": "1"}
+    reply = chat(client, headers, stream=streaming)
+    assert reply.status_code == 200
+    assert len(sent) == 1
+    assert sent[0]["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert reply.headers["Cache-Control"] == "no-store"
+    assert "hermes_reasoning_summary" in reply.text and "public summary" in reply.text
+    assert "PRIVATE" not in reply.text
+    monkeypatch.setitem(router.KEY_PROVIDER_SCOPE, "sk-test", {"groq"})
+    assert chat(client, headers).status_code == 400
+    assert len(sent) == 1

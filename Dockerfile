@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Hermes Router is an inference gateway; Hall-owned coding execution is not
 # bundled into this image.
-COPY *.py dashboard.html ./
+COPY *.py dashboard.html sessions.html ./
 
 RUN mkdir -p /app/data
 ENV HR_ENV_FILE=/app/data/.env \

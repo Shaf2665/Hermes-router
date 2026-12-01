@@ -13,6 +13,9 @@ cache.db
 usage.db
 usage.db-shm
 usage.db-wal
+sessions.db
+sessions.db-shm
+sessions.db-wal
 *.db-journal
 
 # Python
