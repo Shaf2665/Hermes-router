@@ -71,6 +71,7 @@ def fixture_response(name, streaming, last=False):
 @pytest.fixture
 def route(monkeypatch):
     ordered, sent = [], []
+    monkeypatch.setattr(router, "request_log", router.RequestRingBuffer())
     monkeypatch.setattr(router, "_continuations", tc.Vault())
     monkeypatch.setattr(router, "_ordered_providers", lambda *_: [
         {"provider": p, "model": p["model"], "list_index": i} for i, p in enumerate(ordered)])
