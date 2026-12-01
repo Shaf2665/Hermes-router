@@ -5035,6 +5035,9 @@ def _check_client_context(payload, *, managed=False, window=False):
     if input_bound > model["max_input_tokens"]:
         return jsonify({"error": {"code": "context_input_limit", "message":
             "Conversation exceeds the current router input budget. Start a shorter conversation."}}), 400
+    if managed:
+        g.managed_input_bound = {"estimated_input_upper_bound": input_bound,
+                                 "input_limit": model["max_input_tokens"]}
     g.context_client_revision = config["revision"]
     g.context_client_pool = {(c["provider"]["name"], c["model"]) for c in candidates}
     return None
@@ -6851,6 +6854,8 @@ def status():
     return jsonify({
         "providers": provider_stats,
         "reasoning_config": _REASONING_CONFIG,
+        "managed_sessions_enabled": _MANAGED_SESSIONS,
+        "managed_sessions_configured": os.environ.get("HR_MANAGED_SESSIONS") == "1",
         "session_limits": _session_limits() if _MANAGED_SESSIONS else None,
         "reasoning_models": _reasoning_models(scoped=False),
         "context_window": _CONTEXT_CONFIG["context_window"],
@@ -7009,11 +7014,14 @@ def metrics():
     if _MANAGED_SESSIONS:
         try:
             active, states, size = store.metrics()
+            followups, windowed = store.activity_counts()
         except sqlite3.Error:
             emit("hermes_router_session_store_up", "gauge", "Session database readable", [({}, 0)])
         else:
             emit("hermes_router_session_store_up", "gauge", "Session database readable", [({}, 1)])
             emit("hermes_router_sessions", "gauge", "Unexpired managed sessions", [({}, active)])
+            emit("hermes_router_session_followups", "gauge", "Committed turns after the first in active sessions", [({}, followups)])
+            emit("hermes_router_session_windowed_turns", "gauge", "Committed turns that omitted older history", [({}, windowed)])
             emit("hermes_router_session_turns", "gauge", "Stored turns in unexpired sessions",
                  [({"state": state}, count) for state, count in states.items()])
             emit("hermes_router_session_db_bytes", "gauge", "Allocated SQLite database bytes", [({}, size)])
@@ -7075,7 +7083,8 @@ def _managed_session_completion(token, messages, max_tokens, context, tools, str
     _log_completion(token, "managed_session", payload, result, time.time() - started)
     if result[0] == "stream":
         return {"source": result[1], "provider": _req_ctx.provider, "model": _req_ctx.model,
-                "omitted_turns": getattr(g, "managed_turns_dropped", 0)}, None
+                "omitted_turns": getattr(g, "managed_turns_dropped", 0),
+                "context_usage": g.managed_input_bound}, None
     if result[0] != "json":
         return None, (jsonify(error="session_inference_failed"), result[2])
     data = result[1]
@@ -7091,19 +7100,40 @@ def _managed_session_completion(token, messages, max_tokens, context, tools, str
     output = {"content": message.get("content"), "provider": _req_ctx.provider,
               "model": _req_ctx.model, "usage": counts,
               "omitted_turns": getattr(g, "managed_turns_dropped", 0)}
+    output["context_usage"] = g.managed_input_bound
+    if _known_price(_req_ctx.model) and {"prompt_tokens", "completion_tokens"} <= counts.keys():
+        output["estimated_cost_usd"] = _cost(_req_ctx.model, counts["prompt_tokens"], counts["completion_tokens"])
     if finish == "tool_calls":
         output["tool_calls"] = message.get("tool_calls")
     return output, None
+
+
+@app.post("/v1/config/managed-sessions")
+@_locked_access
+def configure_managed_sessions():
+    err = _admin_check()
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {"enabled"} or type(body["enabled"]) is not bool:
+        return jsonify(error="Supply an enabled boolean"), 400
+    value = "1" if body["enabled"] else "0"
+    try:
+        _env_write_line("HR_MANAGED_SESSIONS", value)
+    except OSError:
+        return jsonify(error="Could not save managed session configuration"), 500
+    os.environ["HR_MANAGED_SESSIONS"] = value
+    return jsonify(enabled=body["enabled"], restart_required=body["enabled"] != _MANAGED_SESSIONS)
 
 
 if _MANAGED_SESSIONS:
     from session_api import register_session_routes
     from session_store import SessionStore
 
-    def _session_setting(name, default, maximum):
+    def _session_setting(name, default, maximum, minimum=1):
         raw = os.environ.get(name, str(default))
-        if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= maximum:
-            raise ValueError(f"{name} must be between 1 and {maximum}")
+        if not re.fullmatch(r"[0-9]{1,5}", raw) or not minimum <= int(raw) <= maximum:
+            raise ValueError(f"{name} must be between {minimum} and {maximum}")
         return int(raw)
 
     session_path = Path(os.environ.get("HR_SESSION_DB") or
@@ -7114,12 +7144,16 @@ if _MANAGED_SESSIONS:
         ttl_seconds=_session_setting("HR_SESSION_RETENTION_DAYS", 30, 365) * 86400,
         max_per_key=_session_setting("HR_SESSION_MAX_PER_KEY", 100, 1000),
         max_turns=_session_setting("HR_SESSION_MAX_TURNS", 100, 200),
+        max_per_project=_session_setting("HR_SESSION_MAX_PER_PROJECT", 1000, 1000),
+        max_message_chars=_session_setting("HR_SESSION_MAX_MESSAGE_CHARS", 16384, 16384),
+        max_db_mib=_session_setting("HR_SESSION_MAX_DB_MIB", 0, 65535, 0),
     )
     register_session_routes(session_api, store, _auth_check, _caller_token, _managed_session_completion)
 
     def _session_limits():
         return {"retention_days": store.ttl_seconds // 86400, "max_per_key": store.max_per_key,
-                "max_turns": store.max_turns}
+                "max_turns": store.max_turns, "max_per_project": store.max_per_project,
+                "max_message_chars": store.max_message_chars, "max_db_mib": store.max_db_mib}
 
     @app.post("/v1/config/session-limits")
     @_locked_access
@@ -7130,13 +7164,17 @@ if _MANAGED_SESSIONS:
         body = request.get_json(silent=True)
         options = {"retention_days": ("HR_SESSION_RETENTION_DAYS", "ttl_seconds", 365, 86400),
                    "max_per_key": ("HR_SESSION_MAX_PER_KEY", "max_per_key", 1000, 1),
-                   "max_turns": ("HR_SESSION_MAX_TURNS", "max_turns", 200, 1)}
+                   "max_turns": ("HR_SESSION_MAX_TURNS", "max_turns", 200, 1),
+                   "max_per_project": ("HR_SESSION_MAX_PER_PROJECT", "max_per_project", 1000, 1),
+                   "max_message_chars": ("HR_SESSION_MAX_MESSAGE_CHARS", "max_message_chars", 16384, 1),
+                   "max_db_mib": ("HR_SESSION_MAX_DB_MIB", "max_db_mib", 65535, 1)}
         if not isinstance(body, dict) or len(body) != 1 or set(body) - options.keys():
             return jsonify(error="Supply one session limit"), 400
         name, value = next(iter(body.items()))
         env_name, attr, maximum, multiplier = options[name]
-        if type(value) is not int or not 1 <= value <= maximum:
-            return jsonify(error=f"Enter a whole number between 1 and {maximum}"), 400
+        minimum = 0 if name == "max_db_mib" else 1
+        if type(value) is not int or not minimum <= value <= maximum:
+            return jsonify(error=f"Enter a whole number between {minimum} and {maximum}"), 400
         try:
             _env_write_line(env_name, str(value))
         except OSError:

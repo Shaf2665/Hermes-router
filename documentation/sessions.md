@@ -2,6 +2,9 @@
 
 Set `HR_MANAGED_SESSIONS=1` and restart the router to enable the managed sessions
 API. Set `HR_SESSION_DB` to a dedicated file in a private, persistent directory.
+Admins can also change **Settings → Save conversations on this router** and
+restart. Explicit service environment variables take precedence over the saved
+environment file on startup.
 The default is `sessions.db` alongside `HR_USAGE_DB`, including on the Compose
 data volume. Use SQLite 3.35 or later. Back up the database using SQLite's online
 backup facility or while Hermes is stopped. Treat backups as sensitive and apply
@@ -54,6 +57,31 @@ timing only. The default limit is 100 turn records per session
 at startup. With sessions enabled, administrators can also change these limits
 in **Settings → Saved conversations**. A change takes effect on the next
 admission. Existing expiration dates and completed turns are preserved.
+
+The same controls set a per-key limit on sessions sharing a project label
+(`HR_SESSION_MAX_PER_PROJECT`, default 1000), the maximum characters in an
+individual new input (`HR_SESSION_MAX_MESSAGE_CHARS`, default 16384), and
+the maximum main SQLite file size in MiB (`HR_SESSION_MAX_DB_MIB`, default
+0 for unlimited). An existing larger database remains readable. This limit
+reserves no disk space and excludes journals and backups. Project labels
+organize an application's sessions. Separate application keys isolate tenants.
+
+Use `GET /v1/sessions?q=orchid` to search your titles, IDs and project labels.
+Add `?usage=1` to a session detail request to see its last model, state, and
+available usage totals. Costs use the router's configured prices when the
+provider supplies both input and output counts. Missing measurements stay
+unknown. The Sessions page also accepts follow-up text, a context policy, and
+an output limit. Tools use the documented API.
+
+#### Local performance measurement
+
+`python tests/benchmark_managed_sessions.py` compares 20 sequential turns
+against the same in-process mock provider, each mode in a fresh Python process.
+One Windows run measured median request times of 42.64 ms with client-supplied
+history and 66.22 ms with durable history. Peak traced Python allocations were
+40.98 MiB in both runs. The managed database used 40 KiB. The stateless run
+created no session database. These figures include tracing overhead and exclude
+network latency and external inference.
 
 A matching retry returns the committed result without forwarding. Changing
 the body or reasoning preference under the same key returns a conflict.

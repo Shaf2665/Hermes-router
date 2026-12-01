@@ -103,6 +103,13 @@ import router
 client = router.app.test_client()
 response = client.get('/v1/sessions', headers={'Authorization': 'Bearer sk-test'})
 assert response.status_code == EXPECTED, response.status_code
+toggle = '/v1/config/managed-sessions'
+assert client.post(toggle, headers={'Authorization':'Bearer sk-test'}, json={'enabled': True}).status_code in (401, 403)
+admin_headers = {'Authorization':'Bearer sk-test-admin'}
+next_state = EXPECTED != 200
+assert client.post(toggle, headers=admin_headers, json={'enabled': next_state}).json == {
+    'enabled': next_state, 'restart_required': True}
+assert router._env_read_line('HR_MANAGED_SESSIONS') == str(int(next_state))
 if EXPECTED == 200:
     admin = {'Authorization': 'Bearer sk-test-admin'}
     app = {'Authorization': 'Bearer sk-test'}
@@ -256,6 +263,28 @@ def test_missing_database_returns_unavailable_without_recreating_file(tmp_path):
     assert response.status_code == 503
     assert response.json == {"error": "session_storage_unavailable"}
     assert not path.exists()
+
+
+def test_search_and_project_quotas_are_key_scoped(tmp_path):
+    store = SessionStore(tmp_path / "sessions.db", max_per_project=1, max_message_chars=4)
+    c = client(store)
+    base = "/v1/sessions"
+    key = {"Authorization": "first"}
+    other = {"Authorization": "second"}
+    project = {"metadata": {"project": "Orchid"}}
+    sid = c.post(base, headers=key, json=project).json["id"]
+    assert c.post(base, headers=other, json=project).status_code == 201
+    assert c.post(base, headers=key, json=project).status_code == 429
+    another = c.post(base, headers=key, json={"title": "Unrelated"}).json["id"]
+    assert c.patch(base + "/" + another, headers=key, json=project).status_code == 429
+    assert [row["id"] for row in c.get(base + "?q=orchid", headers=key).json["data"]] == [sid]
+    response = c.post(f"{base}/{sid}/messages", headers={**key, "Idempotency-Key": "one"},
+                      json={"content": "too long", "max_tokens": 8})
+    assert response.status_code == 413
+    assert c.get(f"{base}/{sid}/messages", headers=key).json["data"] == []
+    overview = c.get(f"{base}/{sid}?usage=1", headers=key).json["usage"]
+    assert overview["state"] == "empty" and overview["tokens"] is None
+    assert c.get(f"{base}/{sid}?usage=1", headers=other).status_code == 404
 
 
 def test_damaged_turn_schema_is_rejected_on_startup(tmp_path):
