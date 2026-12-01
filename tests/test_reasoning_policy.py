@@ -45,9 +45,9 @@ def test_manual_budget_and_continuity():
     with pytest.raises(rp.PolicyError) as exc:
         settings("anthropic", "claude-sonnet-4-5", "low", output=1024, protocol="anthropic")
     assert exc.value.code == "reasoning_budget_exceeded"
-    with pytest.raises(rp.PolicyError) as exc:
-        settings("anthropic", "claude-sonnet-4-5", "low", {"tools": [{"type": "function"}]}, protocol="anthropic")
-    assert exc.value.code == "reasoning_continuity_unsupported"
+    tool_settings = settings("anthropic", "claude-sonnet-4-5", "low",
+                            {"tools": [{"type": "function"}]}, protocol="anthropic")
+    assert tool_settings["fields"] == result["fields"]
 
 
 def test_legacy_auto_and_private_input_boundary():

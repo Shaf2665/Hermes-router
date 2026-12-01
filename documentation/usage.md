@@ -114,4 +114,4 @@ reserve extra headroom where existing output constraints allow it. Raise the tot
 output limit or lower supported effort when there is insufficient answer room.
 
 See [Reasoning / Thinking controls](reasoning.md) for provider support, request examples,
-strict error behavior, and legacy Auto's reasoning-echo privacy limitation.
+strict error behavior, and private tool continuations.

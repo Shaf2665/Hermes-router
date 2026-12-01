@@ -74,10 +74,11 @@ containing “DeepSeek” is not evidence that a gateway accepts the direct API 
 Only listed dated OpenAI o3/o4-mini/GPT-5 and Claude manual families are matched;
 unknown aliases do not inherit support automatically.
 
-Thinking tool loops on Gemini, Anthropic, DeepSeek and Kimi are intentionally
-unavailable with explicit non-Off controls in this first slice. They require
-provider-private continuation support that this release cannot safely preserve.
-Use a supported portable-tool model, or deliberately choose legacy Auto.
+Thinking tool loops use the ordinary tool-call ID on direct Anthropic, Gemini,
+DeepSeek and Kimi transports. Keep that ID unchanged when returning results.
+Send one result for every call, using the same tool definitions and conversation
+prefix. Include the same `X-Hermes-Session-Affinity` value on both requests if
+your client supplies one. Managed sessions bind the ID to their session record.
 
 ## Output limits, failover and privacy
 
@@ -111,13 +112,37 @@ work on another provider. Ordinary network, HTTP-error and rate-limit failover
 still works. Codex strict responses must include a successful terminal completion
 event; a partial stream ending at EOF is not success.
 
-**Legacy Auto privacy exception:** direct-compatible DeepSeek/Kimi tool workflows
-continue returning and accepting `reasoning_content` as before, including requests
-without tools. Its source is not authenticated; legacy cross-provider privacy is
-not guaranteed. Do not render or log that field. Explicit Auto selects this
-exception even when the global default is non-Auto. Native constraints or a
-non-Auto inherited preference select strict behavior instead. Full private-state
-continuation is unfinished #46 work, not a claim of this release.
+### Private tool continuations
+
+The router retains signed Claude thinking and redacted blocks in order, Gemini
+signatures on the original chat part, and DeepSeek/Kimi `reasoning_content` on
+the originating assistant tool message. For a text-only answer in a DeepSeek
+or Kimi conversation with tools enabled, chat clients can retain the optional
+`message.hermes_continuation` field. Managed sessions and clients supplying a
+stable `X-Hermes-Session-Affinity` recover those answers by matching the entire
+conversation prefix even when the SDK strips the extra field.
+
+For tool calls, clients receive an unpredictable,
+single-use reference in the standard tool-call ID. For a live tool chain, retries
+can rotate upstream API keys on the same endpoint and model. Other destinations
+receive only portable history after the tool turn ends. Sending an old raw
+reasoning field to a new router produces a validation error. Start a fresh
+conversation when upgrading clients with pending raw echo history.
+
+References live in the serving router process for up to 15 minutes, subject to
+a 32 MiB shared limit and 2 MiB per turn. Restarting the router or evicting the
+turn invalidates its references. Deployments using multiple worker processes
+must route a tool conversation to the same process. Tool streams from these
+transports are validated and buffered before Hermes publishes executable calls.
+Cancellation before stream completion invalidates pending references. Once the
+router dispatches the results, replaying the same turn requires a fresh tool
+invocation. Requests carrying tool history bypass response and semantic caches.
+Application keys with token or spend caps cannot admit private tool input.
+
+Provider contracts: [Claude thinking tool workflows](https://platform.claude.com/docs/en/build-with-claude/thinking-tool-workflows),
+[Gemini thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures),
+[DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/),
+and [Kimi API](https://platform.kimi.ai/).
 
 ## Optional Anthropic summaries
 

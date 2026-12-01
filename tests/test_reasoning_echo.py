@@ -1,10 +1,4 @@
-"""Reasoning-content echo: DeepSeek / Kimi thinking models require an earlier
-turn's `reasoning_content` to be passed back in later tool-carrying requests
-(DeepSeek answers 400 otherwise), so the thinking-field strip must preserve
-it for those model families — in forwarded history, in non-streaming
-responses, and in streaming deltas — while still stripping it everywhere
-else (Groq / Cerebras / OpenRouter reject the foreign field).
-"""
+"""Private provider tool turns survive ordinary SDK call/result round trips."""
 import copy
 import json
 from unittest.mock import Mock
@@ -12,108 +6,190 @@ from unittest.mock import Mock
 import pytest
 
 import router
+import tool_continuation as tc
 
 
-TOOLS = [{"type": "function", "function": {
-    "name": "get_weather", "description": "Get weather",
-    "parameters": {"type": "object",
-                   "properties": {"city": {"type": "string"}}}}}]
-
-HISTORY = [
-    {"role": "user", "content": "Weather in Paris?"},
-    {"role": "assistant", "content": None, "reasoning_content": "thinking…",
-     "reasoning": "openrouter-style field", "think": "loose field",
-     "tool_calls": [{"id": "call_1", "type": "function", "function": {
-         "name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]},
-    {"role": "tool", "tool_call_id": "call_1", "content": "sunny, 24C"},
-]
+HOSTS = {"deepseek": "api.deepseek.com", "kimi": "api.kimi.com",
+         "gemini": "generativelanguage.googleapis.com", "anthropic": "api.anthropic.com"}
+MODELS = {"deepseek": "deepseek-v4-pro", "kimi": "kimi-for-coding",
+          "gemini": "gemini-2.5-flash", "anthropic": "claude-sonnet-4-5"}
+TOOLS = [{"type": "function", "function": {"name": "weather", "parameters": {"type": "object"}}}]
+SECRET = "private-தமிழ்"
+CALL = {"id": "upstream-id", "type": "function", "function": {"name": "weather", "arguments": "{}"}}
 
 
-class _Resp:
-    def __init__(self, status_code=200, data=None):
-        self.status_code = status_code
-        self._data = data or {"choices": [{"message": {
-            "role": "assistant", "content": "done"}, "finish_reason": "stop"}]}
-
-    def json(self):
-        return self._data
-
-    def close(self):
-        pass
+def provider(name):
+    return {"name": name, "model": MODELS[name], "base_url": "https://" + HOSTS[name] + "/v1",
+            "protocol": "anthropic" if name == "anthropic" else "openai"}
 
 
-def _capture_forward(monkeypatch, provider, model):
-    sent = {}
-
-    def fake_post(url, headers=None, json=None, stream=False, timeout=None):
-        sent["body"] = json
-        return _Resp()
-
-    monkeypatch.setattr(router._HTTP, "post", fake_post)
-    resp = router.forward(provider, "sk-test",
-                          {"messages": [dict(m) for m in HISTORY], "tools": TOOLS},
-                          streaming=False, model=model)
-    assert resp is not None and resp.status_code == 200
-    return sent["body"]
+def event(obj):
+    return ("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode()
 
 
-def test_requires_reasoning_echo_matches_echo_families_only():
-    for model in ("deepseek-v4-flash", "deepseek-v4-pro",
-                  "deepseek-ai/deepseek-v4-flash", "DeepSeek-V3.2",
-                  "kimi-for-coding", "kimi-k2.7-code", "moonshotai/Kimi-K2.6"):
-        assert router._requires_reasoning_echo(model), model
-    for model in ("gpt-4o", "openai/gpt-oss-120b", "gemini-2.5-flash-lite",
-                  "glm-4.7-flash", "claude-sonnet-5", "", None):
-        assert not router._requires_reasoning_echo(model), model
+def fixture_response(name, streaming, last=False):
+    resp = Mock(status_code=200)
+    if name == "anthropic":
+        blocks = [{"type": "thinking", "thinking": SECRET, "signature": "signed"},
+                  {"type": "redacted_thinking", "data": SECRET},
+                  {"type": "tool_use", "id": CALL["id"], "name": "weather", "input": {}}]
+        if last:
+            blocks = [{"type": "text", "text": "Sunny"}]
+        reason = "end_turn" if last else "tool_use"
+        resp.json.return_value = {"model": MODELS[name], "content": blocks, "stop_reason": reason}
+        events = [{"type": "message_start", "message": {"model": MODELS[name]}}]
+        for index, block in enumerate(blocks):
+            base = block if block["type"] != "thinking" else {"type": "thinking", "thinking": ""}
+            events.append({"type": "content_block_start", "index": index, "content_block": base})
+            if block["type"] == "thinking":
+                for key in ("thinking", "signature"):
+                    events.append({"type": "content_block_delta", "index": index,
+                                   "delta": {"type": key + "_delta", key: block[key]}})
+            if block["type"] == "tool_use":
+                events.append({"type": "content_block_delta", "index": index,
+                               "delta": {"type": "input_json_delta", "partial_json": "{}"}})
+            events.append({"type": "content_block_stop", "index": index})
+        events.extend([{"type": "message_delta", "delta": {"stop_reason": reason}}, {"type": "message_stop"}])
+        wire = b"".join(map(event, events))
+    else:
+        msg = {"role": "assistant", "content": None, "tool_calls": [copy.deepcopy(CALL)]}
+        if name == "gemini":
+            msg["tool_calls"][0]["extra_content"] = {"google": {"thought_signature": SECRET}}
+        else:
+            msg["reasoning_content"] = SECRET
+        if last:
+            msg = {"role": "assistant", "content": "Sunny"}
+        reason = "stop" if last else "tool_calls"
+        resp.json.return_value = {"model": MODELS[name], "choices": [{"message": msg, "finish_reason": reason}]}
+        wire = event({"choices": [{"delta": msg}]}) + event({"choices": [{"delta": {}, "finish_reason": reason}]}) + b"data: [DONE]\n\n"
+    if streaming:
+        resp.iter_content.return_value = iter(bytes([x]) for x in wire)
+    return resp
 
 
-def test_forward_preserves_reasoning_content_for_deepseek(monkeypatch):
-    provider = {"name": "deepseek", "base_url": "http://mock.invalid/v1",
-                "model": "deepseek-v4-flash"}
-    body = _capture_forward(monkeypatch, provider, "deepseek-v4-flash")
-    assistant = [m for m in body["messages"] if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == "thinking…"
-    # The other thinking spellings are still stripped — only the documented
-    # echo field is preserved.
-    assert "reasoning" not in assistant
-    assert "think" not in assistant
+@pytest.fixture
+def route(monkeypatch):
+    ordered, sent = [], []
+    monkeypatch.setattr(router, "_continuations", tc.Vault())
+    monkeypatch.setattr(router, "_ordered_providers", lambda *_: [
+        {"provider": p, "model": p["model"], "list_index": i} for i, p in enumerate(ordered)])
+    monkeypatch.setattr(router, "pool", Mock(key_count=Mock(return_value=2), get_key=Mock(side_effect=[
+        f"rotating-key-{i}" for i in range(20)])))
+    monkeypatch.setattr(router, "stats", Mock(breaker_open=Mock(return_value=False)))
+    monkeypatch.setattr(router, "_model_supports_tools", lambda *_: True)
+    monkeypatch.setattr(router.cache, "get", Mock(side_effect=AssertionError("private cache lookup")))
+    monkeypatch.setattr(router.cache, "set", Mock(side_effect=AssertionError("private cache write")))
+
+    def upstream(url, **kw):
+        name = next(k for k, host in HOSTS.items() if host in url)
+        sent.append((name, kw))
+        return fixture_response(name, kw["stream"], len(sent) > 1)
+
+    monkeypatch.setattr(router._HTTP, "post", upstream)
+    return ordered, sent
 
 
-def test_forward_preserves_reasoning_content_for_kimi(monkeypatch):
-    provider = {"name": "kimi", "base_url": "http://mock.invalid/v1",
-                "model": "kimi-for-coding"}
-    body = _capture_forward(monkeypatch, provider, "kimi-for-coding")
-    assistant = [m for m in body["messages"] if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == "thinking…"
+def start(ordered, name, streaming):
+    ordered.append(provider(name))
+    payload = {"model": "hermes-router", "messages": [{"role": "user", "content": "Weather?"}],
+               "tools": TOOLS, "stream": streaming, "max_tokens": 4096}
+    result = router._route_completion(payload, streaming)
+    if streaming:
+        wire = b"".join(result[1])
+        assert SECRET not in wire.decode()
+        message = json.loads(wire.splitlines()[0][6:])["choices"][0]["delta"]
+    else:
+        assert result[0] == "json"
+        message = result[1]["choices"][0]["message"]
+    assert SECRET not in json.dumps(message, ensure_ascii=False)
+    ref = message["tool_calls"][0]["id"]
+    assert ref.startswith(tc.PREFIX) and ref != CALL["id"]
+    payload["messages"].extend([message, {"role": "tool", "tool_call_id": ref, "content": "sunny"}])
+    return payload
 
 
-def test_forward_still_strips_reasoning_content_for_other_providers(monkeypatch):
-    provider = {"name": "groq", "base_url": "http://mock.invalid/v1",
-                "model": "openai/gpt-oss-120b"}
-    body = _capture_forward(monkeypatch, provider, "openai/gpt-oss-120b")
-    assistant = [m for m in body["messages"] if m["role"] == "assistant"][0]
-    assert "reasoning_content" not in assistant
-    assert "reasoning" not in assistant
-    assert "think" not in assistant
+@pytest.mark.parametrize("name", HOSTS)
+@pytest.mark.parametrize("streaming", [False, True])
+def test_provider_tool_turn_round_trip(route, name, streaming):
+    ordered, sent = route
+    with router.app.test_request_context(headers={"Authorization": "Bearer app-key",
+                                                  "X-Hermes-Session-Affinity": "current"}):
+        payload = start(ordered, name, streaming)
+        ordered.insert(0, provider("kimi" if name != "kimi" else "deepseek"))
+        result = router._route_completion(payload, False)
+        assert result[0] == "json" and result[1]["choices"][0]["message"]["content"] == "Sunny"
+        assert [p for p, _ in sent] == [name, name]
+        second = sent[1][1]
+        assert second.get("allow_redirects") is False
+        assert second["headers"] != sent[0][1]["headers"]
+        messages = second["json"]["messages"]
+        if name == "anthropic":
+            assert messages[1]["content"] == fixture_response(name, False).json()["content"]
+            assert messages[2]["content"][0]["tool_use_id"] == CALL["id"]
+        else:
+            if name == "gemini":
+                assert messages[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == SECRET
+            else:
+                assert messages[1]["reasoning_content"] == SECRET
+            assert messages[1]["tool_calls"][0]["id"] == messages[2]["tool_call_id"] == CALL["id"]
+        assert router._route_completion(payload, False)[0] == "error"
+        assert len(sent) == 2
 
 
-def test_strip_response_preserves_reasoning_for_echo_models():
-    data = {"choices": [{"message": {
-        "role": "assistant", "content": None, "reasoning_content": "thinking…",
-        "reasoning": "x", "tool_calls": []}, "finish_reason": "tool_calls"}]}
-    router._strip_response(
-        data, keep_reasoning=router._requires_reasoning_echo("deepseek-v4-flash"))
-    msg = data["choices"][0]["message"]
-    assert msg["reasoning_content"] == "thinking…"
-    assert "reasoning" not in msg
+@pytest.mark.parametrize("change", ["owner", "session", "prefix", "model", "endpoint", "tools",
+                                     "assistant", "result", "missing", "duplicate", "expired", "budget"])
+def test_invalid_reference_fails_before_forward(route, change):
+    ordered, sent = route
+    headers = {"Authorization": "Bearer app", "X-Hermes-Session-Affinity": "first"}
+    with router.app.test_request_context(headers=headers):
+        payload = start(ordered, "deepseek", False)
+    msgs = payload["messages"]
+    if change == "owner":
+        headers["Authorization"] = "Bearer other"
+    elif change == "session":
+        headers["X-Hermes-Session-Affinity"] = "second"
+    elif change == "prefix":
+        msgs[0]["content"] = "Elsewhere"
+    elif change in {"model", "endpoint"}:
+        ordered[0]["model" if change == "model" else "base_url"] = "other"
+    elif change == "tools":
+        payload["tools"] = []
+    elif change == "assistant":
+        msgs[1]["tool_calls"][0]["function"]["name"] = "other"
+    elif change == "result":
+        msgs[-1]["tool_call_id"] += "other"
+    elif change == "missing":
+        msgs.pop()
+    elif change == "duplicate":
+        msgs.append(msgs[-1])
+    elif change == "expired":
+        next(iter(router._continuations.turns.values())).expires = 0
+    with router.app.test_request_context(headers=headers):
+        if change == "budget":
+            router.g.caller_limits = {"cost_per_day": 1}
+        assert router._route_completion(payload, False)[0] == "error"
+    assert len(sent) == 1
 
 
-def test_strip_response_default_still_strips():
-    data = {"choices": [{"message": {
-        "role": "assistant", "content": "hi", "reasoning_content": "thinking…"},
-        "finish_reason": "stop"}]}
-    router._strip_response(data)
-    assert "reasoning_content" not in data["choices"][0]["message"]
+def test_cancellation_invalidates_streamed_reference(route):
+    ordered, sent = route
+    ordered.append(provider("gemini"))
+    payload = {"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS}
+    result = router._route_completion(payload, True)
+    message = json.loads(next(result[1]).splitlines()[0][6:])["choices"][0]["delta"]
+    result[1].close()
+    ref = message["tool_calls"][0]["id"]
+    payload["messages"].extend([message, {"role": "tool", "tool_call_id": ref, "content": "result"}])
+    assert router._route_completion(payload, False)[0] == "error"
+    assert not router._continuations.turns and len(sent) == 1
+
+
+def test_untrusted_legacy_state_never_reaches_a_destination(route):
+    ordered, sent = route
+    ordered.extend(map(provider, HOSTS))
+    data = {"messages": [{"role": "assistant", "reasoning_content": SECRET}]}
+    assert router._route_completion(data, False)[0] == "error"
+    assert not sent
 
 
 def test_private_echo_skips_cache_and_discards_legacy_entry(tmp_path):
@@ -123,7 +199,6 @@ def test_private_echo_skips_cache_and_discards_legacy_entry(tmp_path):
     response = {"choices": [{"message": {"content": "answer", "reasoning_content": "private"}}]}
     cache.set(payload, response)
     assert cache.get(payload) is None
-    assert cache._db.execute("SELECT count(*) FROM cache").fetchone()[0] == 0
     cache._db_upsert(cache._hash(payload), response, router.time.time(), "", None)
     cache.close_store()
     cache = router.ResponseCache(persist=True, db_path=str(path))
@@ -131,154 +206,102 @@ def test_private_echo_skips_cache_and_discards_legacy_entry(tmp_path):
     assert cache._db.execute("SELECT count(*) FROM cache").fetchone()[0] == 0
     cache.close_store()
 
+@pytest.mark.parametrize("session", [False, True])
+def test_text_only_deepseek_answer_restores_for_origin_without_leaking(route, monkeypatch, session):
+    ordered, sent = route
+    ordered.append(provider("deepseek"))
+    original_post = router._HTTP.post
 
-class _StreamResp:
-    def __init__(self, payload_bytes):
-        self._payload = payload_bytes
-
-    def iter_content(self, chunk_size=None):
-        yield self._payload
-
-
-def _sse_event(delta):
-    return ("data: " + json.dumps({"choices": [{"delta": delta}]}, ensure_ascii=False) + "\n").encode()
-
-
-def test_streaming_generator_preserves_reasoning_deltas_when_asked():
-    raw = (_sse_event({"reasoning_content": "think", "reasoning": "x",
-                       "content": "a"})
-           + _sse_event({"content": "b"}) + b"data: [DONE]\n")
-    out = b"".join(router._streaming_generator(_StreamResp(raw),
-                                               keep_reasoning=True))
-    first = json.loads(out.decode().splitlines()[0][len("data: "):])
-    delta = first["choices"][0]["delta"]
-    assert delta["reasoning_content"] == "think"
-    assert "reasoning" not in delta
-
-
-def test_streaming_generator_default_strips_reasoning_deltas():
-    raw = _sse_event({"reasoning_content": "think", "content": "a"})
-    out = b"".join(router._streaming_generator(_StreamResp(raw)))
-    first = json.loads(out.decode().splitlines()[0][len("data: "):])
-    delta = first["choices"][0]["delta"]
-    assert "reasoning_content" not in delta
-    assert delta["content"] == "a"
-
-
-@pytest.mark.parametrize("name,model", [
-    ("groq", "moonshotai/kimi-k2-instruct"),
-    ("cerebras", "deepseek-test"),
-    ("openrouter", "deepseek/deepseek-r1"),
-])
-def test_gateway_contract_takes_precedence_over_model_family(monkeypatch, name, model):
-    provider = {"name": name, "base_url": "http://mock.invalid/v1", "model": model}
-    body = _capture_forward(monkeypatch, provider, model)
-    assert "reasoning_content" not in body["messages"][1]
-
-
-@pytest.mark.parametrize("model", ["not-deepseek", "custom/kimiature", "moonshotai/other-model"])
-def test_unrelated_names_do_not_enable_echo(model):
-    assert not router._requires_reasoning_echo(model)
-
-
-def _route_fixture(monkeypatch, providers):
-    candidates = [{"provider": p, "model": p["model"], "list_index": i}
-                  for i, p in enumerate(providers)]
-    monkeypatch.setattr(router, "_ordered_providers", lambda *_args: candidates)
-    monkeypatch.setattr(router, "pool", Mock(key_count=Mock(return_value=1),
-                                           get_key=Mock(return_value="test-key")))
-    monkeypatch.setattr(router.cache, "get", lambda *_args: None)
-    monkeypatch.setattr(router.cache, "set", lambda *_args: None)
-
-
-@pytest.mark.parametrize("model", ["deepseek-v4-flash", "kimi-for-coding"])
-@pytest.mark.parametrize("streaming", [False, True])
-def test_tool_conversation_round_trip_through_router(monkeypatch, model, streaming):
-    provider = {"name": "echo-test", "model": model, "base_url": "http://mock.invalid/v1"}
-    _route_fixture(monkeypatch, [provider])
-    assistant = copy.deepcopy(HISTORY[1])
-    assistant["reasoning_content"] = "Check weather தமிழ்"
-    seen = []
-
-    def upstream(_url, **kwargs):
-        body = kwargs["json"]
-        seen.append(copy.deepcopy(body))
-        if len(seen) == 2:
-            assert body["messages"][1]["reasoning_content"] == assistant["reasoning_content"]
-            assert body["messages"][1]["tool_calls"] == assistant["tool_calls"]
-            return _Resp(data={"choices": [{"message": {"role": "assistant", "content": "Sunny"}}]})
-        resp = _Resp(data={"choices": [{"message": copy.deepcopy(assistant), "finish_reason": "tool_calls"}]})
-        wire = (_sse_event(assistant) + b"\ndata: [DONE]\n\n")
-        # Split even inside UTF-8 characters, as a real connection can do.
-        resp.iter_content = lambda **_kwargs: iter(bytes([b]) for b in wire)
-        return resp
-
-    monkeypatch.setattr(router._HTTP, "post", upstream)
-    payload = {"model": "hermes-router", "messages": [copy.deepcopy(HISTORY[0])], "tools": TOOLS}
-    first = router._route_completion(payload, streaming)
-    if streaming:
-        wire = b"".join(first[1]).decode()
-        events = [json.loads(line[6:]) for line in wire.splitlines()
-                  if line.startswith("data: ") and line != "data: [DONE]"]
-        message = events[0]["choices"][0]["delta"]
-    else:
-        message = first[1]["choices"][0]["message"]
-    payload["messages"].extend([message, copy.deepcopy(HISTORY[2])])
-    original = copy.deepcopy(payload)
-    second = router._route_completion(payload, False)
-    assert second[0] == "json"
-    assert second[1]["choices"][0]["message"]["content"] == "Sunny"
-    assert payload == original
-
-
-@pytest.mark.parametrize("streaming", [False, True])
-def test_failover_to_gateway_rechecks_request_and_response_policy(monkeypatch, streaming):
-    providers = [
-        {"name": "deepseek", "model": "deepseek-v4-flash", "base_url": "http://first.invalid/v1"},
-        {"name": "groq", "model": "moonshotai/kimi-k2-instruct", "base_url": "http://second.invalid/v1"},
-    ]
-    _route_fixture(monkeypatch, providers)
-    sent = []
-
-    def upstream(_url, **kwargs):
-        sent.append(copy.deepcopy(kwargs["json"]))
+    def upstream(url, **kw):
+        resp = original_post(url, **kw)
         if len(sent) == 1:
-            return _Resp(status_code=500)
-        resp = _Resp(data={"choices": [{"message": {
-            "role": "assistant", "content": "done", "reasoning_content": "remove-me"}}]})
-        wire = _sse_event({"content": "done", "reasoning_content": "remove-me"}) + b"\ndata: [DONE]\n\n"
-        resp.iter_content = lambda **_kwargs: iter([wire])
+            resp.json.return_value = {"choices": [{"message": {"role": "assistant", "content": "Hello",
+                "reasoning_content": SECRET}, "finish_reason": "stop"}]}
         return resp
 
     monkeypatch.setattr(router._HTTP, "post", upstream)
-    payload = {"model": "hermes-router", "messages": copy.deepcopy(HISTORY), "tools": TOOLS}
-    original = copy.deepcopy(payload)
-    result = router._route_completion(payload, streaming)
-    assert len(sent) == 2
-    assert sent[0]["messages"][1]["reasoning_content"] == "thinking…"
-    assert "reasoning_content" not in sent[1]["messages"][1]
-    output = b"".join(result[1]).decode() if streaming else json.dumps(result[1])
-    assert "remove-me" not in output
-    assert payload == original
+    headers = {"X-Hermes-Session-Affinity": "same-session"} if session else {}
+    with router.app.test_request_context(headers=headers):
+        payload = {"messages": [{"role": "user", "content": "Hi"}], "tools": TOOLS}
+        first = router._route_completion(payload, False)[1]["choices"][0]["message"]
+        assert "reasoning_content" not in first and first["hermes_continuation"].startswith(tc.PREFIX)
+        if session:
+            first.pop("hermes_continuation")
+        payload["messages"].extend([first, {"role": "user", "content": "Now the weather?"}])
+        router._route_completion(payload, False)
+        restored = sent[1][1]["json"]["messages"][1]
+        assert restored["reasoning_content"] == SECRET and "hermes_continuation" not in restored
+        ordered[:] = [provider("gemini")]
+        router._route_completion(payload, False)
+        portable = sent[2][1]["json"]["messages"][1]
+        assert portable == {"role": "assistant", "content": "Hello"}
 
 
-def test_private_native_blocks_are_stripped_from_legacy_messages_and_streams():
-    raw = {
-        "role": "assistant",
-        "reasoning_content": "legacy-echo",
-        "thoughtSignature": "private-gemini-signature",
-        "content": [
-            {"type": "redacted_thinking", "data": "private-anthropic-state"},
-            {"type": "reasoning", "text": "private-explanation"},
-            {"type": "text", "text": "answer", "thought_signature": "private-signature"},
-        ],
-    }
-    expected = {"role": "assistant", "reasoning_content": "legacy-echo",
-                "content": [{"type": "text", "text": "answer"}]}
-    message = copy.deepcopy(raw)
-    router._strip_message(message, keep_reasoning=True)
-    assert message == expected
-    # Some gateways omit the space after data: or the final line break.
-    wire = b"data:" + json.dumps({"choices": [{"delta": raw}]}).encode()
-    result = b"".join(router._streaming_generator(_StreamResp(wire), keep_reasoning=True))
-    assert json.loads(result[5:])["choices"][0]["delta"] == expected
+def test_multistep_parallel_pairs_preserve_each_original_id(route, monkeypatch):
+    ordered, sent = route
+    original_post = router._HTTP.post
+
+    def upstream(url, **kw):
+        resp = original_post(url, **kw)
+        if len(sent) == 2:
+            msg = {"role": "assistant", "content": "", "reasoning_content": "second private step",
+                   "tool_calls": [{**CALL, "id": "upstream-2"}, {**CALL, "id": "upstream-3"}]}
+            resp.json.return_value = {"choices": [{"message": msg, "finish_reason": "tool_calls"}]}
+        return resp
+
+    monkeypatch.setattr(router._HTTP, "post", upstream)
+    payload = start(ordered, "deepseek", False)
+    msg = router._route_completion(payload, False)[1]["choices"][0]["message"]
+    payload["messages"].append(msg)
+    for call in reversed(msg["tool_calls"]):
+        payload["messages"].append({"role": "tool", "tool_call_id": call["id"], "content": "result"})
+    assert router._route_completion(payload, False)[0] == "json"
+    history = sent[-1][1]["json"]["messages"]
+    assert history[1]["reasoning_content"] == SECRET
+    assert history[3]["reasoning_content"] == "second private step"
+    assert [m["tool_call_id"] for m in history[4:]] == ["upstream-3", "upstream-2"]
+
+
+def test_restored_state_counts_toward_context_before_dispatch(route, monkeypatch):
+    ordered, sent = route
+    payload = start(ordered, "deepseek", False)
+    monkeypatch.setattr(router, "_context_limits", lambda *_: {"context_window": 4150, "max_output_tokens": 4096})
+    assert router._route_completion(payload, False)[0] == "error"
+    assert len(sent) == 1
+
+
+def test_managed_transcript_contains_only_public_tool_id(route, tmp_path):
+    from flask import Blueprint
+    from session_api import register_session_routes
+    from session_store import SessionStore
+
+    ordered, sent = route
+    ordered.append(provider("anthropic"))
+    db = tmp_path / "session.db"
+    store = SessionStore(db)
+    app = router.Flask(__name__)
+    api = Blueprint("private_tool_sessions", __name__)
+
+    def infer(_key, history, max_tokens, _context, tools, stream):
+        result = router._route_completion({"messages": history, "tools": tools, "max_tokens": max_tokens}, stream)
+        assert result[0] == "json"
+        msg = result[1]["choices"][0]["message"]
+        return {"content": msg.get("content"), **({"tool_calls": msg["tool_calls"]} if msg.get("tool_calls") else {})}, None
+
+    register_session_routes(api, store, lambda: None, lambda: "owner", infer)
+    app.register_blueprint(api, url_prefix="/v1/sessions")
+    client = app.test_client()
+    session_id = client.post("/v1/sessions", json={}).json["id"]
+    path = f"/v1/sessions/{session_id}/messages"
+    tool = {"type": "function", "name": "weather", "parameters": {"type": "object"}}
+    first = client.post(path, headers={"Idempotency-Key": "first"}, json={"content": "Weather?", "max_tokens": 4096, "tools": [tool]})
+    assert first.status_code < 300, first.json
+    transcript = client.get(path).json
+    ref = transcript["data"][0]["output"]["tool_calls"][0]["id"]
+    assert ref.startswith(tc.PREFIX) and SECRET not in json.dumps(transcript, ensure_ascii=False)
+    second = client.post(path, headers={"Idempotency-Key": "second"}, json={"tool_results": [{"call_id": ref, "content": "sunny"}],
+                                     "max_tokens": 4096, "tools": [tool]})
+    assert second.status_code < 300, second.json
+    assert sent[-1][1]["json"]["messages"][1]["content"][0]["thinking"] == SECRET
+    for file in tmp_path.glob("session.db*"):
+        assert SECRET.encode() not in file.read_bytes() and json.dumps(SECRET)[1:-1].encode() not in file.read_bytes()

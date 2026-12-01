@@ -156,6 +156,8 @@ def capabilities(provider, model):
              "groq": "api.groq.com", "deepseek": "api.deepseek.com", "kimi": "api.moonshot.ai"}
     host = urlparse(provider.get("base_url", "")).hostname
     trusted = not provider.get("custom") and (not host or host == hosts.get(name))
+    if name == "kimi" and host == "api.kimi.com" and not provider.get("custom"):
+        trusted = True
     if (name == "openai" and trusted) or protocol == "codex":
         if re.fullmatch(r"(?:o3(?:-mini)?|o4-mini|gpt-5(?:-mini|-nano)?)(?:-\d{4}-\d{2}-\d{2})?", model):
             modes = ["low", "medium", "high"]
@@ -173,7 +175,6 @@ def capabilities(provider, model):
             adapter, modes = "gemini", ["low", "medium", "high"]
             if model != "gemini-2.5-pro":
                 modes.insert(0, "off")
-        # Gemini tool signatures need a separately verified continuation path.
         continuity = True
     elif name == "anthropic" and protocol == "anthropic" and not provider.get("custom"):
         if re.fullmatch(r"claude-(?:sonnet-4-5|haiku-4-5|sonnet-4)(?:-\d{8})?", model):
@@ -181,7 +182,7 @@ def capabilities(provider, model):
         elif model in {"claude-sonnet-4-6", "claude-opus-4-6"}:
             adapter, modes = "anthropic_adaptive", ["off", "low", "medium", "high"]
         continuity = True
-    elif name == "deepseek" and trusted and model in {"deepseek-flash", "deepseek-v4-pro"}:
+    elif name == "deepseek" and trusted and model in {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}:
         adapter, modes, continuity = "deepseek", ["off", "low", "high", "max"], True
     elif name == "kimi" and trusted:
         if model in {"kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"}:
@@ -214,8 +215,6 @@ def native_settings(provider, model, policy, payload, output):
             raise PolicyError("Native thinking mode is not supported by this candidate")
     elif level not in caps["modes"] or level == "auto":
         raise PolicyError(f"Reasoning {level} is not supported by this candidate")
-    if payload.get("tools") and caps["private_tool_state"] and level != "off":
-        raise PolicyError("Thinking tool continuity is not supported with explicit controls; use legacy Auto or another model", "reasoning_continuity_unsupported")
     fields = {}
     if adapter in {"effort", "gemini", "responses"}:
         effort = "none" if level == "off" else level

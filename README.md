@@ -51,7 +51,7 @@ The docs read in order, from zero experience to a running, monitored router:
 **Build with it:**
 
 - [Reasoning / Thinking controls](documentation/reasoning.md) — source preview,
-  provider-specific effort, output budgets and legacy Auto privacy limits.
+  provider-specific effort, output budgets and private tool continuations.
 
 - **[Usage](documentation/usage.md)** — OpenAI SDK, Anthropic SDK, tool use, embeddings
 - 🤖 **[Build your first AI agent](documentation/build-an-agent.md)** — chatbot → memory → tools, copy-paste
@@ -206,9 +206,9 @@ Clients can override the setting with `X-Hermes-Reasoning`; the VS Code setting
 `hermesRouter.reasoning` defaults to `server` to follow the dashboard.
 
 Explicit controls route only to verified compatible models. Thinking shares the
-output limit with the answer, and supported levels vary by provider. Auto preserves
-legacy behavior, including its reasoning-echo privacy limitation. Private thinking
-tool continuity is still follow-up work.
+output limit with the answer, and supported levels vary by provider. Auto preserves provider defaults. For thinking tool calls, Hermes binds private
+state to the originating endpoint, model, application key, session and turn. Clients
+return the opaque tool-call ID with their tool result.
 
 Use matching router and extension builds from this branch; this preview does not
 update published packages. See the [reasoning guide](documentation/reasoning.md)
