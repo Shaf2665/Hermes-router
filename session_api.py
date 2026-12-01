@@ -145,6 +145,8 @@ def _stream_turn(stream, tools, history, commit):
                     "name": output["name"], "arguments": output["arguments"]}})
         result = {"content": "".join(content) or None, "provider": stream["provider"],
                   "model": stream["model"], "omitted_turns": stream["omitted_turns"], "usage": usage}
+        if "context_usage" in stream:
+            result["context_usage"] = stream["context_usage"]
         if calls:
             result["tool_calls"] = calls
         output = commit(_validate_output(result, tools, history))
@@ -186,7 +188,10 @@ def register_session_routes(api, store, auth_check, caller_token, infer):
             after and not re.fullmatch(r"[0-9a-f]{32}", after)
         ):
             return jsonify(error="invalid_session_pagination"), 400
-        return jsonify(store.list(key, after, int(limit)))
+        search = request.args.get("q", "").strip()
+        if not _valid_text(search, 200):
+            return jsonify(error="invalid_session_search"), 400
+        return jsonify(store.list(key, after, int(limit), search))
 
     @api.route("/<session_id>", methods=["GET", "PATCH", "DELETE"])
     def session(session_id):
@@ -202,11 +207,16 @@ def register_session_routes(api, store, auth_check, caller_token, infer):
                 fields = _metadata_fields(request.get_json(silent=True))
             except ValueError:
                 return jsonify(error="invalid_session_metadata"), 400
-            result = store.update(key, session_id, fields)
+            try:
+                result = store.update(key, session_id, fields)
+            except SessionQuotaError:
+                return jsonify(error="session_quota_exceeded"), 429
         else:
             result = store.get(key, session_id)
         if result is None:
             return jsonify(error="session_not_found"), 404
+        if request.method == "GET" and request.args.get("usage") == "1":
+            result["usage"] = store.overview(key, session_id)
         return jsonify(result)
 
 
