@@ -32,7 +32,7 @@ def _metadata_fields(body):
 def _turn_fields(body):
     if (not isinstance(body, dict) or set(body) - {"content", "max_tokens", "context", "tools", "tool_results", "stream"}
             or type(body.get("stream", False)) is not bool
-            or body.get("context", "reject") not in ("reject", "window")
+            or body.get("context", "reject") not in ("reject", "window", "summarize")
             or type(body.get("max_tokens")) is not int or not 1 <= body["max_tokens"] <= 16384
             or ("content" in body) == ("tool_results" in body)):
         raise ValueError
@@ -145,6 +145,8 @@ def _stream_turn(stream, tools, history, commit):
                     "name": output["name"], "arguments": output["arguments"]}})
         result = {"content": "".join(content) or None, "provider": stream["provider"],
                   "model": stream["model"], "omitted_turns": stream["omitted_turns"], "usage": usage}
+        if "checkpoint" in stream:
+            result["checkpoint"] = stream["checkpoint"]
         if calls:
             result["tool_calls"] = calls
         output = commit(_validate_output(result, tools, history))
@@ -245,7 +247,14 @@ def register_session_routes(api, store, auth_check, caller_token, infer):
             return jsonify(state)
         history, inputs = state
         tools = body.get("tools", [])
-        result, error = infer(key, history + inputs, body["max_tokens"], body["context"], tools, streaming)
+        options = {}
+        if body["context"] == "summarize":
+            options["checkpoint"] = store.latest_checkpoint(key, session_id)
+            def save_checkpoint(value):
+                value["generated_on_turn"] = seq
+                store.save_checkpoint(key, session_id, seq, value)
+            options["save_checkpoint"] = save_checkpoint
+        result, error = infer(key, history + inputs, body["max_tokens"], body["context"], tools, streaming, **options)
         if error is not None:
             store.finish_turn(key, session_id, seq)
             return error

@@ -61,12 +61,15 @@ class SessionStore:
                 version = 2
             if version == 2:
                 db.execute("ALTER TABLE session_turns ADD COLUMN input_messages TEXT")
-                db.execute("PRAGMA user_version=3")
-            elif version != 3:
+                version = 3
+            if version == 3:
+                db.execute("ALTER TABLE session_turns ADD COLUMN checkpoint TEXT")
+                db.execute("PRAGMA user_version=4")
+            elif version != 4:
                 raise sqlite3.DatabaseError("Unsupported session database version")
             db.execute("SELECT id, owner, title, metadata, created, updated, expires FROM sessions LIMIT 0")
             db.execute("""SELECT seq, session_id, retry_key, digest, state, created, input,
-                          input_messages, output FROM session_turns LIMIT 0""")
+                          input_messages, output, checkpoint FROM session_turns LIMIT 0""")
 
     @contextmanager
     def _connect(self):
@@ -230,6 +233,24 @@ class SessionStore:
             ).fetchone()[0]
         return seq, (history, next_messages)
 
+    def latest_checkpoint(self, key, session_id):
+        with self._connect() as db:
+            db.execute("BEGIN")
+            self._require_session(db, key, session_id, time.time())
+            row = db.execute("""SELECT checkpoint FROM session_turns WHERE session_id = ?
+                                AND checkpoint IS NOT NULL ORDER BY seq DESC LIMIT 1""", (session_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_checkpoint(self, key, session_id, seq, checkpoint):
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_session(db, key, session_id, time.time())
+            changed = db.execute("""UPDATE session_turns SET checkpoint = ? WHERE session_id = ?
+                                    AND seq = ? AND state = 'pending' AND checkpoint IS NULL""",
+                                 (json.dumps(checkpoint), session_id, seq))
+            if changed.rowcount != 1:
+                raise SessionTurnError("turn_no_longer_pending")
+
     def finish_turn(self, key, session_id, seq, *, inputs=None, output=None):
         now = time.time()
         with self._connect() as db:
@@ -251,13 +272,15 @@ class SessionStore:
             db.execute("BEGIN")
             self._require_session(db, key, session_id, time.time())
             rows = db.execute(
-                """SELECT seq, state, created, input, input_messages, output FROM session_turns
+                """SELECT seq, state, created, input, input_messages, output, checkpoint FROM session_turns
                    WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?""",
                 (session_id, after, limit + 1),
             ).fetchall()
         data = []
         for row in rows[:limit]:
             item = {"id": row["seq"], "state": row["state"], "created": row["created"]}
+            if row["checkpoint"] is not None:
+                item["checkpoint"] = json.loads(row["checkpoint"])
             if row["state"] == "committed":
                 if row["input_messages"] is None:
                     item["input"] = row["input"]
