@@ -107,6 +107,19 @@ In VS Code Settings, search for `hermesRouter`:
 | `hermesRouter.dockerContainer` | Optional container name for controls through the host's Docker CLI. |
 | `hermesRouter.refreshSeconds` | Context limits and status refresh interval; default 10 seconds, minimum 3. Each new chat request also checks context settings. |
 
+## Reasoning preference (source preview)
+
+Set `hermesRouter.reasoning` to `server` (default) to follow dashboard reasoning
+settings, or select `auto`, `off`, `low`, `medium`, or `high` for each chat request.
+`auto` explicitly selects legacy provider defaults; it does not inherit the
+dashboard preference. Use matching router and extension source builds.
+
+Changing the preference refreshes client configuration before the next request.
+Only compatible models remain eligible, so a strict setting can reduce the model
+pool. Thinking tool loops on Anthropic, Gemini, DeepSeek and Kimi require private
+continuation support that this preview does not provide with non-Off explicit
+controls. See [Reasoning / Thinking controls](/reasoning/) for support and privacy limits.
+
 ## Context synchronization (0.9.10+)
 
 Think of the dashboard as the control knob and the extension as its display. In the browser dashboard, open **Settings → Context length** and choose **Minimum model context**. The extension reads the effective input/output limits using its application key, refreshes them every 10 seconds by default, and checks again before each chat request. No administrator credential is needed for that read.
