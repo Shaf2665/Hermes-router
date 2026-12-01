@@ -123,8 +123,9 @@ stable `X-Hermes-Session-Affinity` recover those answers by matching the entire
 conversation prefix even when the SDK strips the extra field.
 
 For tool calls, clients receive an unpredictable,
-single-use reference in the standard tool-call ID. For a live tool chain, retries
-can rotate upstream API keys on the same endpoint and model. Other destinations
+single-use reference in the standard tool-call ID. For a live DeepSeek or Kimi tool chain, retries
+can rotate upstream API keys on the same endpoint and model. Signed Claude and
+Gemini state requires the originating upstream credential. Other destinations
 receive only portable history after the tool turn ends. Sending an old raw
 reasoning field to a new router produces a validation error. Start a fresh
 conversation when upgrading clients with pending raw echo history.

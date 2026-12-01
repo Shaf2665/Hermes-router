@@ -20,7 +20,8 @@ CALL = {"id": "upstream-id", "type": "function", "function": {"name": "weather",
 
 def provider(name):
     return {"name": name, "model": MODELS[name], "base_url": "https://" + HOSTS[name] + "/v1",
-            "protocol": "anthropic" if name == "anthropic" else "openai"}
+            "protocol": "anthropic" if name == "anthropic" else "openai",
+            "keys": ["first", "rotated"]}
 
 
 def event(obj):
@@ -73,8 +74,9 @@ def route(monkeypatch):
     monkeypatch.setattr(router, "_continuations", tc.Vault())
     monkeypatch.setattr(router, "_ordered_providers", lambda *_: [
         {"provider": p, "model": p["model"], "list_index": i} for i, p in enumerate(ordered)])
-    monkeypatch.setattr(router, "pool", Mock(key_count=Mock(return_value=2), get_key=Mock(side_effect=[
-        f"rotating-key-{i}" for i in range(20)])))
+    def key(_name, _model, allowed=None):
+        return allowed[0] if allowed else ("rotated" if sent else "first")
+    monkeypatch.setattr(router, "pool", Mock(key_count=Mock(return_value=2), get_key=Mock(side_effect=key)))
     monkeypatch.setattr(router, "stats", Mock(breaker_open=Mock(return_value=False)))
     monkeypatch.setattr(router, "_model_supports_tools", lambda *_: True)
     monkeypatch.setattr(router.cache, "get", Mock(side_effect=AssertionError("private cache lookup")))
@@ -121,7 +123,10 @@ def test_provider_tool_turn_round_trip(route, name, streaming):
         assert [p for p, _ in sent] == [name, name]
         second = sent[1][1]
         assert second.get("allow_redirects") is False
-        assert second["headers"] != sent[0][1]["headers"]
+        if name in {"anthropic", "gemini"}:
+            assert second["headers"] == sent[0][1]["headers"]
+        else:
+            assert second["headers"] != sent[0][1]["headers"]
         messages = second["json"]["messages"]
         if name == "anthropic":
             assert messages[1]["content"] == fixture_response(name, False).json()["content"]
@@ -305,3 +310,27 @@ def test_managed_transcript_contains_only_public_tool_id(route, tmp_path):
     assert sent[-1][1]["json"]["messages"][1]["content"][0]["thinking"] == SECRET
     for file in tmp_path.glob("session.db*"):
         assert SECRET.encode() not in file.read_bytes() and json.dumps(SECRET)[1:-1].encode() not in file.read_bytes()
+
+
+@pytest.mark.parametrize("name", ["anthropic", "gemini"])
+def test_signed_state_cannot_move_to_replacement_upstream_account(route, name):
+    ordered, sent = route
+    payload = start(ordered, name, False)
+    ordered[0]["keys"] = ["rotated"]
+    assert router._route_completion(payload, False)[0] == "error"
+    assert len(sent) == 1
+    # No dispatch took place. Returning the original credential allows a retry.
+    ordered[0]["keys"].append("first")
+    assert router._route_completion(payload, False)[0] == "json"
+
+@pytest.mark.parametrize("name", HOSTS)
+def test_explicit_reasoning_preserves_tools(route, monkeypatch, name):
+    ordered, sent = route
+    if name == "kimi":
+        monkeypatch.setitem(MODELS, "kimi", "kimi-k3")
+    with router.app.test_request_context(headers={"X-Hermes-Reasoning": "low"}):
+        payload = start(ordered, name, False)
+        assert router._route_completion(payload, False)[0] == "json"
+        assert len(sent) == 2
+        field = "thinking" if name in {"anthropic", "deepseek"} else "reasoning_effort"
+        assert sent[0][1]["json"][field] == sent[1][1]["json"][field]

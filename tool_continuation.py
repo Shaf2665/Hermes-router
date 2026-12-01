@@ -66,6 +66,7 @@ class Turn:
     expires: float
     size: int
     ready: bool
+    credential: bytes | None
     used: bool = False
 
 
@@ -94,7 +95,7 @@ class Vault:
         if self.answers.get(lookup) is turn:
             del self.answers[lookup]
 
-    def issue(self, owner, origin, messages, tools, public, native, *, ready=True):
+    def issue(self, owner, origin, messages, tools, public, native, *, ready=True, credential=None):
         size = len(json.dumps(native).encode())
         calls = public.get("tool_calls") or []
         if (len(calls) > 128 or size > min(self.max_bytes, MAX_TURN_BYTES)
@@ -112,7 +113,7 @@ class Vault:
             public["hermes_continuation"] = token
         key = digest(token)
         turn = Turn(owner, origin, prefix(messages, tools), digest(_portable(public)),
-                    native, ids, key, time.monotonic() + self.ttl, size, ready)
+                    native, ids, key, time.monotonic() + self.ttl, size, ready, credential)
         with self.lock:
             self._prune(size)
             self.turns[key] = turn

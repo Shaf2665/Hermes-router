@@ -3140,7 +3140,7 @@ def _continued_messages(payload, provider, model):
     return messages
 
 
-def _publish_tool_state(raw, contract, owner, origin, payload, summarize=False, pending=None):
+def _publish_tool_state(raw, contract, owner, origin, payload, summarize=False, pending=None, credential=None):
     native_anthropic = contract == "anthropic"
     data = _from_anthropic_response(raw, summarize=summarize) if native_anthropic else raw
     clean = reasoning_policy.public_output(data)
@@ -3167,13 +3167,13 @@ def _publish_tool_state(raw, contract, owner, origin, payload, summarize=False, 
             private = reasoning_policy.has_private_state(state)
         if private:
             turn = _continuations.issue(owner, origin, payload.get("messages", []), payload.get("tools"),
-                                        public, state, ready=pending is None)
+                                        public, state, ready=pending is None, credential=credential)
             if pending is not None:
                 pending.append(turn)
     return clean
 
 
-def _private_tool_stream(resp, contract, owner, origin, payload, summarize, deadline):
+def _private_tool_stream(resp, contract, owner, origin, payload, summarize, deadline, credential):
     # Tool calls commit as a unit. No partial tool id is usable if parsing,
     # transport or cancellation fails before a complete upstream turn arrives.
     def bounded():
@@ -3188,7 +3188,7 @@ def _private_tool_stream(resp, contract, owner, origin, payload, summarize, dead
         events = responses_api._chunks(bounded(), require_done=contract != "anthropic")
         raw = (continuity.collect_anthropic(events) if contract == "anthropic"
                else continuity.collect_chat(events))
-        data = _publish_tool_state(raw, contract, owner, origin, payload, summarize, pending)
+        data = _publish_tool_state(raw, contract, owner, origin, payload, summarize, pending, credential)
         for choice in data["choices"]:
             message = choice.pop("message")
             for index, call in enumerate(message.get("tool_calls") or []):
@@ -5419,7 +5419,16 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                 break
             if time.monotonic() >= _req_ctx.deadline:
                 return ("error", {"error": {"message": "Router request deadline exceeded", "type": "router_timeout"}}, 504)
-            key = _snapshot_key(provider, model)
+            pin = next((turn.credential for turn in turns.values() if turn.credential), None)
+            if pin:
+                # Signed native state can be scoped to the upstream account.
+                # Restrict pool selection before dispatch, including cooling keys.
+                allowed = [k for k in provider.get("keys", []) if continuity.digest(k) == pin]
+                key = pool.get_key(name, model, allowed) if allowed else None
+                if key and continuity.digest(key) != pin:
+                    key = None
+            else:
+                key = _snapshot_key(provider, model)
             if not key:
                 break   # all keys for this (provider, model) are cooling → next candidate
 
@@ -5561,7 +5570,8 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                     contract = _continuation_contract(provider, model)
                     if contract and payload.get("tools"):
                         gen = _private_tool_stream(resp, contract, owner, continuity.destination(provider, model),
-                                                   payload, summarize, _req_ctx.deadline)
+                                                   payload, summarize, _req_ctx.deadline,
+                                                   continuity.digest(key) if contract in {"anthropic", "gemini"} else None)
                     else:
                         gen = (_anthropic_streaming_generator(resp, summarize=summarize) if is_anthropic
                                else _streaming_generator(resp))
@@ -5577,7 +5587,8 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                     if contract and isinstance(raw, dict) and payload.get("tools"):
                         try:
                             data = _publish_tool_state(raw, contract, owner, continuity.destination(provider, model),
-                                                       payload, summarize)
+                                                       payload, summarize, credential=continuity.digest(key)
+                                                       if contract in {"anthropic", "gemini"} else None)
                         except (ValueError, TypeError, KeyError, AttributeError):
                             return ("error", {"error": {"message": "Invalid upstream private tool turn",
                                                         "type": "upstream_error"}}, 502)
