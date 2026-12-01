@@ -51,8 +51,7 @@ Windowing leaves the stored transcript intact and always keeps the new message.
 
 `GET /v1/sessions/{id}/messages?limit=25&cursor=0` lists ordered turn records.
 Use the returned `next_cursor` for the next page. Committed records include
-user input and assistant output. Failed and pending records contain status and
-timing only. The default limit is 100 turn records per session
+user input and assistant output. Failed and pending records include status, timing, and any completed summary checkpoint. The default limit is 100 turn records per session
 (`HR_SESSION_MAX_TURNS`, range 1–200). Quota and retention settings are read
 at startup. With sessions enabled, administrators can also change these limits
 in **Settings → Saved conversations**. A change takes effect on the next
@@ -116,6 +115,40 @@ matching retry of a committed stream returns only the terminal event.
 Windowing always preserves the current user interaction and its complete
 tool call and result sequence.
 
-The preview retains the whole committed transcript. Automated summarization
-is outside this preview. Continue supplying full history to existing
-inference endpoints. SQLite storage is local to a single installation.
+### Extractive summary checkpoints
+
+Set `HR_SESSION_SUMMARY_MODEL` to an exact enabled `provider::model` with confirmed
+context limits, for example `openai::gpt-4o-mini`. Clients opt in on each turn
+with `{"content":"Continue","max_tokens":256,"context":"summarize"}`. Hermes first
+reuses the latest checkpoint, when present. If the resulting request fits, it
+makes only the main inference call. On overflow it separately admits and meters
+a selection call against the application's key, provider and model scopes, rate
+and spending limits. Only the configured model receives selection requests.
+
+The selector receives up to 24 whole historical user or assistant texts that
+fit the budgets. It may choose up to three message indices. Hermes validates
+those indices, retrieves the exact quotations from the original transcript,
+and labels each with its speaker. It treats quotations as untrusted historical
+data. The current user interaction and its tool calls and results stay together.
+A checkpoint is selective and can omit earlier decisions. The complete transcript
+remains available for audit through the owning key.
+
+A compacted result includes a `checkpoint` with `covered_messages` (exclusive
+boundary in the zero-based flattened public message history), `message_indices`,
+`generated_on_turn`, provider, model, token `usage`, `usage_source`, and estimated
+`cost_usd` (null for unknown prices). Missing upstream counts use a byte-based
+input estimate and the requested output ceiling. Reused checkpoints repeat their
+original generation turn and cost. Count each generation once. The generating
+turn also records the checkpoint before main inference, including when main
+inference subsequently fails. A committed idempotent retry replays the original
+result without either call. Reject and window policies always use original history.
+
+An unavailable or out-of-scope configured selector returns 503 on selection.
+A current interaction or quotation that cannot fit returns 400. Invalid selector
+output returns 502 and the selection call can still incur usage. A failed or
+pending turn follows the same retry rules as other managed turns. SQLite schema
+version 4 adds a nullable checkpoint column in the startup migration. Take a
+backup before upgrading.
+
+Stateless inference endpoints continue to use client-supplied history. SQLite
+storage is local to a single installation.

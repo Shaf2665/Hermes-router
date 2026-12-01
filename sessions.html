@@ -51,6 +51,7 @@ article p { white-space: pre-wrap; }
       <select id="context-policy">
         <option value="reject">Stop and report the limit</option>
         <option value="window">Omit the oldest complete turns</option>
+        <option value="summarize">Summarize older turns (additional model usage)</option>
       </select>
       <label for="output-limit">Maximum output tokens</label>
       <input id="output-limit" type="number" value="256" min="1" max="16384" required>
@@ -156,6 +157,18 @@ function displayTurn(turn) {
       omitted_turns ? omitted_turns + " earlier turns omitted from inference" : "",
     ].join("\n");
   }
+  const checkpoint = turn.checkpoint || turn.output?.checkpoint;
+  if (checkpoint) {
+    const cost = checkpoint.cost_usd == null ? "price unavailable" : "$" + checkpoint.cost_usd + " estimated";
+    body.textContent += (body.textContent ? "\n" : "") + [
+      "Checkpoint from turn " + checkpoint.generated_on_turn,
+      checkpoint.covered_messages + " earlier messages covered",
+      "quoted message indices " + checkpoint.message_indices.join(", "),
+      checkpoint.provider + "/" + checkpoint.model,
+      checkpoint.usage.total_tokens + " " + (checkpoint.usage_source === "reported" ? "reported" : "estimated") + " tokens",
+      cost,
+    ].join(" · ");
+  }
   article.append(label, body);
   el("turns").append(article);
 }
@@ -202,7 +215,10 @@ el("select").addEventListener("change", run(async () => {
     "Expires " + new Date(item.expires * 1000).toLocaleString(), JSON.stringify(item.metadata),
     usage.provider, usage.model, usage.tokens == null ? "" : usage.tokens + " tokens reported across " +
       usage.turns_with_token_counts + " turns", usage.estimated_cost_usd == null ? "" :
-      "$" + usage.estimated_cost_usd + " estimated across " + usage.turns_with_cost + " turns"].filter(Boolean).join(" · ");
+      "$" + usage.estimated_cost_usd + " estimated across " + usage.turns_with_cost + " turns",
+    usage.checkpoints ? usage.checkpoints + " generated checkpoints (" + usage.checkpoint_tokens + " tokens)" : "",
+    usage.checkpoint_cost_usd == null ? "" : "$" + usage.checkpoint_cost_usd + " estimated across " +
+      usage.checkpoints_with_cost + " priced checkpoints"].filter(Boolean).join(" · ");
   el("title").value = item.title;
   el("details").hidden = false;
   await listTurns();

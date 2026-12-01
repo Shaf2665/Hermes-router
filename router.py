@@ -4821,6 +4821,8 @@ def _admit_request(token: str, payload=None, embedding=False):
     if money or token_limit:
         candidates = _reasoning_candidates(_ordered_providers(payload, str(payload.get("model", "")).endswith(":fast")), payload)
         scope = _caller_scope()
+        if getattr(g, "session_summary_call", False):
+            candidates = [c for c in candidates if (c["provider"]["name"], c["model"]) in g.context_client_pool]
         candidates = [c for c in candidates if (scope is None or c["provider"]["name"] in scope)
                       and _budget_candidate_allowed(c["provider"], c["model"], payload)]
         if not candidates:
@@ -5038,6 +5040,7 @@ def _check_client_context(payload, *, managed=False, window=False):
         del history[:start]
         g.managed_turns_dropped = dropped
     if input_bound > model["max_input_tokens"]:
+        g.managed_input_limit = model["max_input_tokens"]
         return jsonify({"error": {"code": "context_input_limit", "message":
             "Conversation exceeds the current router input budget. Start a shorter conversation."}}), 400
     if managed:
@@ -5152,6 +5155,8 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
         ns += ":claude-only"
     strict_client = has_request_context() and getattr(g, "strict_client_tools", False)
     private_context = has_request_context() and getattr(g, "managed_session", False)
+    if has_request_context() and getattr(g, "session_summary_call", False):
+        tool_loop = False
     if strict_client and payload.get("tools"):
         tool_loop = True
 
@@ -7019,7 +7024,7 @@ def metrics():
     if _MANAGED_SESSIONS:
         try:
             active, states, size = store.metrics()
-            followups, windowed = store.activity_counts()
+            followups, windowed, checkpoints = store.activity_counts()
         except sqlite3.Error:
             emit("hermes_router_session_store_up", "gauge", "Session database readable", [({}, 0)])
         else:
@@ -7027,6 +7032,7 @@ def metrics():
             emit("hermes_router_sessions", "gauge", "Unexpired managed sessions", [({}, active)])
             emit("hermes_router_session_followups", "gauge", "Committed turns after the first in active sessions", [({}, followups)])
             emit("hermes_router_session_windowed_turns", "gauge", "Committed turns that omitted older history", [({}, windowed)])
+            emit("hermes_router_session_checkpoints", "gauge", "Generated summary checkpoints in active sessions", [({}, checkpoints)])
             emit("hermes_router_session_turns", "gauge", "Stored turns in unexpired sessions",
                  [({"state": state}, count) for state, count in states.items()])
             emit("hermes_router_session_db_bytes", "gauge", "Allocated SQLite database bytes", [({}, size)])
@@ -7060,7 +7066,59 @@ def metrics():
     return Response("\n".join(out) + "\n", content_type="text/plain; version=0.0.4")
 
 
-def _managed_session_completion(token, messages, max_tokens, context, tools, streaming):
+def _create_session_checkpoint(token, messages, tools, previous):
+    import session_summary
+
+    target = os.environ.get("HR_SESSION_SUMMARY_MODEL", "")
+    payload = {"model": ROUTER_MODEL, "max_tokens": 32, "stream": False}
+    candidates = _context_candidates(g.context_config, payload)
+    candidate = next((c for c in candidates if c["provider"]["name"] + "::" + c["model"] == target), None)
+    if candidate is None:
+        return None, (jsonify(error="session_summary_model_unavailable"), 503)
+    budget = candidate["budget"]
+    payload["max_tokens"] = min(payload["max_tokens"], budget["max_output_tokens"])
+    plan = session_summary.selection_request(messages, previous, tools, g.managed_input_limit, budget["max_input_tokens"])
+    if plan is None:
+        return None, (jsonify(error="session_summary_cannot_fit"), 400)
+    boundary, allowed, payload["messages"] = plan
+    model = candidate["model"]
+    provider = candidate["provider"]["name"]
+    g.context_client_pool = {(provider, model)}
+    g.context_client_revision = "session-summary"
+    g.session_summary_call = True
+    try:
+        gate = _admit_request(token, payload)
+        if gate:
+            return None, gate
+        started = time.time()
+        result = _route_completion(payload, False, _cache_ns())
+    finally:
+        g.session_summary_call = False
+    _record_request_tokens(token, payload, result)
+    _log_completion(token, "session_summary", payload, result, time.time() - started)
+    if result[0] != "json":
+        return None, (jsonify(error="session_summary_inference_failed"), result[2])
+    data = result[1]
+    try:
+        choice, = data["choices"]
+        if choice.get("finish_reason") != "stop" or choice["message"].get("tool_calls"):
+            raise ValueError
+        selected = session_summary.validate_selection(choice["message"]["content"], allowed)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None, (jsonify(error="invalid_session_summary"), 502)
+    usage = data.get("usage")
+    reported = isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0
+                                               for k in ("prompt_tokens", "completion_tokens"))
+    pt = usage["prompt_tokens"] if reported else session_summary.encoded_size(payload)
+    ct = usage["completion_tokens"] if reported else payload["max_tokens"]
+    checkpoint = {"covered_messages": boundary, "message_indices": selected, "provider": provider,
+                  "model": model, "usage": {"prompt_tokens": pt, "completion_tokens": ct,
+                  "total_tokens": pt + ct}, "usage_source": "reported" if reported else "estimated_upper_bound",
+                  "cost_usd": _cost(model, pt, ct) if _known_price(model) else None}
+    return checkpoint, None
+
+
+def _managed_session_completion(token, messages, max_tokens, context, tools, streaming, *, checkpoint=None, save_checkpoint=None):
     payload = {"model": ROUTER_MODEL, "messages": messages, "max_tokens": max_tokens, "stream": streaming}
     if tools:
         payload["tools"] = tools
@@ -7070,11 +7128,36 @@ def _managed_session_completion(token, messages, max_tokens, context, tools, str
         _prepare_reasoning(payload)
     except reasoning_policy.PolicyError as exc:
         return None, _reasoning_error(exc)
+    if context == "summarize":
+        import session_summary
+        if not os.environ.get("HR_SESSION_SUMMARY_MODEL"):
+            return None, (jsonify(error="session_summary_model_unavailable"), 503)
+        try:
+            payload["messages"] = session_summary.replay(messages, checkpoint)
+        except (ValueError, TypeError, KeyError):
+            return None, (jsonify(error="session_checkpoint_invalid"), 503)
     context_error = _check_client_context(payload, managed=True, window=context == "window")
+    if (context == "summarize" and context_error and
+            context_error[0].get_json()["error"].get("code") == "context_input_limit"):
+        checkpoint, error = _create_session_checkpoint(token, messages, tools, checkpoint)
+        if error:
+            return None, error
+        # Keep the first fitting selections in transcript order. Each quotation
+        # was individually checked before the independently metered selection.
+        while checkpoint["message_indices"]:
+            payload["messages"] = session_summary.replay(messages, checkpoint)
+            context_error = _check_client_context(payload, managed=True)
+            if not context_error or context_error[0].get_json()["error"].get("code") != "context_input_limit":
+                break
+            checkpoint["message_indices"].pop()
+        if not context_error:
+            save_checkpoint(checkpoint)
+    if context == "summarize" and checkpoint:
+        g.managed_turns_dropped = sum(m["role"] == "assistant" for m in messages[:checkpoint["covered_messages"]])
     if context_error:
         return None, context_error
     declared = {tool["function"]["name"] for tool in tools}
-    retained_names = {call["function"]["name"] for message in messages
+    retained_names = {call["function"]["name"] for message in payload["messages"]
                       for call in message.get("tool_calls", [])}
     if not retained_names.issubset(declared):
         return None, (jsonify(error="tool_definitions_required"), 400)
@@ -7086,8 +7169,9 @@ def _managed_session_completion(token, messages, max_tokens, context, tools, str
     result = _route_completion(payload, streaming, _cache_ns())
     _record_request_tokens(token, payload, result)
     _log_completion(token, "managed_session", payload, result, time.time() - started)
+    metadata = {"checkpoint": checkpoint} if checkpoint else {}
     if result[0] == "stream":
-        return {"source": result[1], "provider": _req_ctx.provider, "model": _req_ctx.model,
+        return {**metadata, "source": result[1], "provider": _req_ctx.provider, "model": _req_ctx.model,
                 "omitted_turns": getattr(g, "managed_turns_dropped", 0),
                 "context_usage": g.managed_input_bound}, None
     if result[0] != "json":
@@ -7102,7 +7186,7 @@ def _managed_session_completion(token, messages, max_tokens, context, tools, str
     usage = data.get("usage")
     counts = {field: usage[field] for field in ("prompt_tokens", "completion_tokens", "total_tokens")
               if isinstance(usage, dict) and type(usage.get(field)) is int and usage[field] >= 0}
-    output = {"content": message.get("content"), "provider": _req_ctx.provider,
+    output = {**metadata, "content": message.get("content"), "provider": _req_ctx.provider,
               "model": _req_ctx.model, "usage": counts,
               "omitted_turns": getattr(g, "managed_turns_dropped", 0)}
     output["context_usage"] = g.managed_input_bound
