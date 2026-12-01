@@ -37,8 +37,11 @@ def router_server(tmp_path, request):
             self._send({"data": [{"id": "test-local"}]})
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            self._send({"id": "test-completion", "model": "test-local", "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}})
+            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            messages = payload.get("messages") or []
+            selector = messages and messages[0].get("role") == "system" and messages[0]["content"].startswith("Select")
+            content = "[0]" if selector else "OK"
+            self._send({"id": "test-completion", "model": "test-local", "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}})
 
         def _send(self, data):
             payload = json.dumps(data).encode()
@@ -68,6 +71,7 @@ def router_server(tmp_path, request):
         "AUTO_DISCOVER_MODELS": "0", "REQUEST_LOG_SIZE": "50", "LOG_LEVEL": "WARNING",
         "WORKER_THREADS": "4", "LOCAL_BASE_URL": f"http://127.0.0.1:{upstream.server_port}/v1",
         "LOCAL_MODEL": "test-local",
+        "HR_SESSION_SUMMARY_MODEL": "local::test-local",
         "HR_MANAGED_SESSIONS": "1" if getattr(request, "param", False) else "0",
     })
     log = (tmp_path / "server.log").open("w", encoding="utf-8")
@@ -483,6 +487,14 @@ def test_sessions_dashboard_uses_app_key_and_renders_transcripts_as_text(router_
                              headers={**headers, "Idempotency-Key": "browser-test"},
                              data={"content": HOSTILE, "max_tokens": 16})
     assert turn.ok, turn.text()
+    prior = page.request.post(router_server + f"/v1/sessions/{session_id}/messages",
+                              headers={**headers, "Idempotency-Key": "long-turn"},
+                              data={"content": "x" * 2000, "max_tokens": 16})
+    assert prior.ok
+    assert page.request.post(router_server + "/v1/config/context",
+        headers={"Authorization": "Bearer " + ADMIN_KEY}, data={"model_limits": {
+            "local::test-local": {"context_window": 1800, "max_output_tokens": 256},
+        }}).ok
     page.goto(router_server + "/sessions")
     page.get_by_label("Application key").fill(ADMIN_KEY)
     page.get_by_role("button", name="Load sessions").click()
@@ -497,8 +509,10 @@ def test_sessions_dashboard_uses_app_key_and_renders_transcripts_as_text(router_
     expect(page.locator("#metadata")).to_contain_text(session_id)
     page.get_by_label("Continue the conversation").fill("Continue from the saved turn")
     page.get_by_label("Maximum output tokens").fill("16")
+    page.get_by_label("When history exceeds the model's limit").select_option("summarize")
     page.get_by_role("button", name="Send message", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("Turn saved.")
+    expect(page.locator("#turns")).to_contain_text("quoted message indices 0")
     assert page.evaluate("window.hermesXss") is None
     assert page.evaluate("localStorage.length") == 0
     page.get_by_label("Title", exact=True).fill("Updated")
