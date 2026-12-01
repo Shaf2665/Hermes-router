@@ -189,10 +189,15 @@ def test_cancellation_invalidates_streamed_reference(route):
     assert not router._continuations.turns and len(sent) == 1
 
 
-def test_untrusted_legacy_state_never_reaches_a_destination(route):
+@pytest.mark.parametrize("data", [
+    {"messages": [{"role": "assistant", "reasoning_content": SECRET}]},
+    {"reasoning_content": SECRET},
+    {"messages": [], "input": [{"type": "reasoning", "encrypted_content": SECRET}]},
+    {"extra_content": {"google": {"thought_signature": SECRET}}},
+])
+def test_untrusted_legacy_state_never_reaches_a_destination(route, data):
     ordered, sent = route
     ordered.extend(map(provider, HOSTS))
-    data = {"messages": [{"role": "assistant", "reasoning_content": SECRET}]}
     assert router._route_completion(data, False)[0] == "error"
     assert not sent
 

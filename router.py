@@ -5217,7 +5217,10 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
     session = ((request.view_args or {}).get("session_id") if has_request_context() else None)
     owner = continuity.digest((_caller_token() if has_request_context() else "", session, session_affinity_id))
     try:
-        if reasoning_policy.has_private_state(messages):
+        private_top_level = reasoning_policy.PRIVATE_FIELDS.difference({"thinking", "think", "reasoning"})
+        if (private_top_level.intersection(payload) or reasoning_policy.has_private_state(messages)
+                or reasoning_policy.has_private_state(payload.get("input"))
+                or reasoning_policy.has_private_state(payload.get("extra_content"))):
             raise continuity.ContinuationError()
         turns = _continuations.claim(owner, messages, payload.get("tools"))
     except (ValueError, TypeError, AttributeError):
