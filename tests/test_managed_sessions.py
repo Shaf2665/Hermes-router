@@ -84,6 +84,7 @@ def test_router_registers_sessions_only_when_enabled(tmp_path, enabled):
     db = tmp_path / "sessions.db"
     result = subprocess.run(
         [sys.executable, "-c", """
+import json
 import router
 client = router.app.test_client()
 response = client.get('/v1/sessions', headers={'Authorization': 'Bearer sk-test'})
@@ -137,6 +138,36 @@ if EXPECTED == 200:
     assert response.status_code == 200, response.json
     assert response.json['omitted_turns'] == 2
     assert inputs[-1] == [{'role': 'user', 'content': 'new turn'}]
+    router._CONTEXT_CONFIG["model_limits"]["local::test"]["context_window"] = 4096
+    router._model_state[('local', 'test')] = {'supports_tools': True, 'tools_confirmed': True}
+    tool_session = client.post('/v1/sessions', headers=app, json={}).json['id']
+    tool_url = '/v1/sessions/' + tool_session + '/messages'
+    tools = [{'type': 'function', 'name': 'weather', 'parameters': {'type': 'object'}}]
+    tool_call = {'index': 0, 'id': 'tool-1', 'type': 'function',
+                 'function': {'name': 'weather', 'arguments': '{}'}}
+    def upstream_with_tools(url, **kwargs):
+        if not kwargs['stream']:
+            assert kwargs['json']['messages'][-1] == {
+                'role': 'tool', 'tool_call_id': 'tool-1', 'content': '24C'}
+            return forward(url, **kwargs)
+        response = Mock(status_code=200)
+        events = [{'choices': [{'delta': {'tool_calls': [tool_call]},
+                                'finish_reason': 'tool_calls'}]}]
+        response.iter_content.return_value = iter(
+            [('data: ' + json.dumps(event) + chr(10) * 2).encode() for event in events]
+            + [b'data: [DONE]' + bytes([10, 10])])
+        return response
+    router._HTTP.post = upstream_with_tools
+    started = client.post(tool_url, headers={**app, 'Idempotency-Key': 'tool'},
+                          json={'content': 'weather?', 'max_tokens': 10,
+                                'tools': tools, 'stream': True})
+    assert 'session.committed' in started.text, started.text
+    transcript = client.get(tool_url, headers=app).json['data']
+    assert transcript[0]['output']['tool_calls'][0]['id'] == 'tool-1'
+    continued = client.post(tool_url, headers={**app, 'Idempotency-Key': 'result'},
+                            json={'tool_results': [{'call_id': 'tool-1', 'content': '24C'}],
+                                  'max_tokens': 10, 'tools': tools})
+    assert continued.status_code == 200, continued.json
     router.PROXY_API_KEYS.remove('sk-test')
     assert client.get('/v1/sessions/' + created.json['id'], headers=app).status_code == 401
 """.replace("EXPECTED", "200" if enabled == "1" else "404")],

@@ -116,9 +116,14 @@ def _stream_turn(stream, tools, history, commit):
     names = [tool["function"]["name"] for tool in tools]
     builder = responses_api.ResponseBuilder(stream["model"], names=names)
     text_size = 0
+    usage = {}
     source = stream["source"]
     try:
         for chunk in responses_api._chunks(source, require_done=True):
+            reported = chunk.get("usage") if isinstance(chunk, dict) else None
+            if isinstance(reported, dict):
+                usage.update({field: reported[field] for field in ("prompt_tokens", "completion_tokens", "total_tokens")
+                              if type(reported.get(field)) is int and reported[field] >= 0})
             for event in builder.feed(chunk):
                 if event["type"] == "response.output_text.delta":
                     text = event["delta"]
@@ -138,12 +143,8 @@ def _stream_turn(stream, tools, history, commit):
             elif output["type"] == "function_call":
                 calls.append({"id": output["call_id"], "type": "function", "function": {
                     "name": output["name"], "arguments": output["arguments"]}})
-        usage = completed["usage"] or {}
         result = {"content": "".join(content) or None, "provider": stream["provider"],
-                  "model": stream["model"], "omitted_turns": stream["omitted_turns"],
-                  "usage": {target: usage[source_key] for source_key, target in
-                            (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"),
-                             ("total_tokens", "total_tokens")) if source_key in usage}}
+                  "model": stream["model"], "omitted_turns": stream["omitted_turns"], "usage": usage}
         if calls:
             result["tool_calls"] = calls
         output = commit(_validate_output(result, tools, history))
