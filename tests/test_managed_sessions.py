@@ -267,6 +267,33 @@ def test_damaged_turn_schema_is_rejected_on_startup(tmp_path):
         SessionStore(path)
 
 
+def test_full_database_during_commit_keeps_uncertain_turn_pending(tmp_path, monkeypatch):
+    path = tmp_path / "sessions.db"
+    store = SessionStore(path)
+    item = store.create("first", "", {})
+    connect = sqlite3.connect
+    def limited_connect(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        db.execute(f"PRAGMA max_page_count={pages}")
+        return db
+
+    calls = []
+    def infer(*args):
+        calls.append(1)
+        return {"content": "x" * 16384}, None
+
+    monkeypatch.setattr(sqlite3, "connect", limited_connect)
+    c = client(store, infer)
+    url = f"/v1/sessions/{item['id']}/messages"
+    headers = {"Authorization": "first", "Idempotency-Key": "once"}
+    body = {"content": "hello", "max_tokens": 8192}
+    assert c.post(url, headers=headers, json=body).status_code == 503
+    assert c.get(url, headers=headers).json["data"][0]["state"] == "pending"
+    assert c.post(url, headers=headers, json=body).status_code == 409
+    assert calls == [1]
+
+
 def test_v1_session_database_migrates_without_losing_metadata(tmp_path):
     path = tmp_path / "sessions.db"
     store = SessionStore(path)
