@@ -116,9 +116,7 @@ dashboard preference. Use matching router and extension source builds.
 
 Changing the preference refreshes client configuration before the next request.
 Only compatible models remain eligible, so a strict setting can reduce the model
-pool. Thinking tool loops on Anthropic, Gemini, DeepSeek and Kimi require private
-continuation support that this preview does not provide with non-Off explicit
-controls. See [Reasoning / Thinking controls](/reasoning/) for support and privacy limits.
+pool. For a private thinking tool turn, keep the tool-call ID with its result. See [Reasoning / Thinking controls](/reasoning/) for support and privacy limits.
 
 ## Context synchronization (0.9.10+)
 

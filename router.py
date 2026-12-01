@@ -32,6 +32,7 @@ from urllib.parse import urlparse, urlunparse
 from provider_catalog import PROVIDER_PRESETS, ADDITIONAL_DEFAULTS
 import context_policy
 import reasoning_policy
+import tool_continuation as continuity
 import model_discovery
 import responses_api
 
@@ -3090,52 +3091,136 @@ def _add_provider_tokens(name: str, data: dict, model: str | None = None):
 #
 # One family is the exception: DeepSeek's thinking mode (and Moonshot's Kimi
 # thinking models, which follow the same contract) REQUIRES the client to pass
-# an earlier turn's `reasoning_content` back in every later request that
-# carries `tools` — DeepSeek answers 400 ("The `reasoning_content` in the
-# thinking mode must be passed back to the API.") when it is missing. For
-# those models the field is not a foreign extra but part of the conversation
-# the upstream itself demands back, so stripping it breaks every tool loop
-# after the first tool call. It is preserved in both directions for them:
-# responses keep it (so the client can echo it) and forwarded history keeps
-# it when the destination supports this wire format. Gateways with a different
-# reasoning contract retain their existing stripping policy, even if they host
-# a DeepSeek/Kimi model. This decision is repeated for every failover candidate.
-
-_REASONING_ECHO_MODEL = re.compile(r"^(?:deepseek|kimi|moonshot)(?:[-_.:]|$)", re.I)
-_REASONING_ECHO_EXCLUDED_PROVIDERS = frozenset({"groq", "cerebras", "openrouter"})
+# Private provider history is recovered only from an authenticated tool id.
+_continuations = continuity.Vault()
 
 
-def _requires_reasoning_echo(model: str | None, provider: dict | None = None) -> bool:
-    """Preserve the DeepSeek/Kimi echo field only on compatible destinations.
-
-    Keep the existing policy for gateways using other reasoning schemas;
-    a model-family match alone must not override their transport contract.
-    """
-    if provider is not None:
-        if provider.get("protocol") in {"anthropic", "codex"}:
-            return False
-        if provider.get("name", "").lower() in _REASONING_ECHO_EXCLUDED_PROVIDERS:
-            return False
-    # Match the model, not an incidental substring or its publisher namespace.
-    return bool(_REASONING_ECHO_MODEL.match((model or "").rsplit("/", 1)[-1]))
-
-
-def _strip_message(msg: dict, keep_reasoning: bool = False):
-    """Remove thinking fields from a message dict in-place. With
-    `keep_reasoning`, `reasoning_content` survives (see above)."""
-    msg.pop("hermes_reasoning_summary", None)
-    for field in reasoning_policy.PRIVATE_FIELDS.intersection(msg):
-        if field != "reasoning_content" or not keep_reasoning:
-            del msg[field]
-    if isinstance(msg.get("content"), list):
-        msg["content"] = reasoning_policy.public_output(msg["content"])
+def _continuation_contract(provider, model):
+    endpoint = urlparse(provider.get("base_url", ""))
+    host = endpoint.hostname if endpoint.scheme == "https" and endpoint.port in (None, 443) else None
+    if provider.get("custom"):
+        return None
+    if provider.get("protocol") == "anthropic" and provider["name"] == "anthropic":
+        return "anthropic"
+    if provider["name"] == "gemini" and host == "generativelanguage.googleapis.com":
+        return "gemini"
+    if ((provider["name"] == "deepseek" and host == "api.deepseek.com")
+            or (provider["name"] == "kimi" and host in {"api.moonshot.ai", "api.kimi.com"})):
+        return "echo"
+    return None
 
 
-def _strip_response(data: dict, keep_reasoning: bool = False):
-    """Strip thinking fields from a non-streaming response before returning it."""
-    for choice in data.get("choices", []):
-        if "message" in choice:
-            _strip_message(choice["message"], keep_reasoning=keep_reasoning)
+class _ContinuationPayload(dict):
+    """Trusted state, separate from serializable caller input."""
+
+    def __init__(self, payload, turns):
+        super().__init__(payload)
+        self.turns = turns
+
+
+def _continued_messages(payload, provider, model):
+    turns = getattr(payload, "turns", {})
+    messages = []
+    ids = {}
+    for index, msg in enumerate(payload.get("messages", [])):
+        clean = dict(msg)
+        _strip_message(clean)
+        if index in turns:
+            turn = turns[index]
+            if turn.origin != continuity.destination(provider, model):
+                raise continuity.ContinuationError()
+            ids.update(turn.ids)
+            if _continuation_contract(provider, model) == "anthropic":
+                clean = {"role": "assistant", "content": turn.native}
+            else:
+                clean = turn.native
+        elif clean.get("role") == "tool" and clean.get("tool_call_id") in ids:
+            clean["tool_call_id"] = ids[clean["tool_call_id"]]
+        messages.append(clean)
+    return messages
+
+
+def _publish_tool_state(raw, contract, owner, origin, payload, summarize=False, pending=None, credential=None):
+    native_anthropic = contract == "anthropic"
+    data = _from_anthropic_response(raw, summarize=summarize) if native_anthropic else raw
+    clean = reasoning_policy.public_output(data)
+    for choice, public_choice in zip(data.get("choices", []), clean.get("choices", [])):
+        native = choice.get("message") or {}
+        public = public_choice.get("message") or {}
+        public.pop("hermes_continuation", None)
+        if public.get("tool_calls") and choice.get("finish_reason") != "tool_calls":
+            raise continuity.ContinuationError()
+        if not public.get("tool_calls") and (contract != "echo" or choice.get("finish_reason") != "stop"
+                                             or not public.get("content")):
+            continue
+        if native_anthropic:
+            state = raw["content"]
+            private = reasoning_policy.has_private_state(state)
+        elif contract == "echo":
+            state = {k: public[k] for k in ("role", "content", "tool_calls") if k in public}
+            state["reasoning_content"] = native.get("reasoning_content")
+            private = isinstance(native.get("reasoning_content"), str)
+        else:
+            # Gemini's OpenAI facade carries a signature on its original part.
+            # Reproduce that exact placement, including parallel function calls.
+            state = {"role": "assistant", **{k: native[k] for k in
+                     ("content", "tool_calls", "extra_content") if k in native}}
+            private = reasoning_policy.has_private_state(state)
+        if private:
+            turn = _continuations.issue(owner, origin, payload.get("messages", []), payload.get("tools"),
+                                        public, state, ready=pending is None, credential=credential)
+            if pending is not None:
+                pending.append(turn)
+    return clean
+
+
+def _private_tool_stream(resp, contract, owner, origin, payload, summarize, deadline, credential):
+    # Tool calls commit as a unit. No partial tool id is usable if parsing,
+    # transport or cancellation fails before a complete upstream turn arrives.
+    def bounded():
+        size = 0
+        for chunk in resp.iter_content(chunk_size=None):
+            size += len(chunk)
+            if size > continuity.MAX_TURN_BYTES or time.monotonic() >= deadline:
+                raise continuity.ContinuationError()
+            yield chunk
+    pending = []
+    try:
+        events = responses_api._chunks(bounded(), require_done=contract != "anthropic")
+        raw = (continuity.collect_anthropic(events) if contract == "anthropic"
+               else continuity.collect_chat(events))
+        data = _publish_tool_state(raw, contract, owner, origin, payload, summarize, pending, credential)
+        for choice in data["choices"]:
+            message = choice.pop("message")
+            for index, call in enumerate(message.get("tool_calls") or []):
+                call["index"] = index
+            choice["delta"] = message
+        data["object"] = "chat.completion.chunk"
+        yield ("data: " + json.dumps(data) + "\n\n").encode()
+        _continuations.finish(pending, True)
+        pending.clear()
+        yield b"data: [DONE]\n\n"
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, requests.RequestException):
+        yield b'data: {"error":{"type":"upstream_error","code":"reasoning_incomplete","message":"Incomplete private tool turn"}}\n\n'
+    finally:
+        _continuations.finish(pending, False)
+
+
+def _strip_message(msg: dict):
+    """Remove provider-private fields, including nested tool-call extensions."""
+    public = reasoning_policy.public_output(msg)
+    public.pop("hermes_reasoning_summary", None)
+    public.pop("hermes_continuation", None)
+    msg.clear()
+    msg.update(public)
+
+
+def _strip_response(data: dict):
+    public = reasoning_policy.public_output(data)
+    for choice in public.get("choices", []):
+        choice.get("message", {}).pop("hermes_reasoning_summary", None)
+    data.clear()
+    data.update(public)
 
 
 def _choice_has_output(choice: dict) -> bool:
@@ -3163,23 +3248,24 @@ def _completion_has_output(data: dict) -> bool:
     return isinstance(choices, list) and any(_choice_has_output(c) for c in choices)
 
 
-def _streaming_generator(resp: requests.Response, keep_reasoning: bool = False):
-    """
-    Yield SSE chunks with thinking fields stripped from delta objects.
-    Buffers by newline to handle chunks that split across SSE boundaries.
-    With `keep_reasoning`, `reasoning_content` deltas survive so the client
-    can pass them back on the next turn (see _requires_reasoning_echo).
-    """
+def _streaming_generator(resp: requests.Response):
+    """Strip private state from each complete SSE data line before publishing it."""
     def sanitize(line):
-        if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
+        if not line.strip():
+            return b"\n"
+        if line.startswith(b"data:") and line[5:].strip() == b"[DONE]":
+            return b"data: [DONE]\n"
+        if line.startswith(b"data:"):
             try:
-                event = json.loads(line[5:])
+                event = reasoning_policy.public_output(json.loads(line[5:]))
+                if "error" in event:
+                    raise ValueError()
                 for choice in event.get("choices", []):
-                    _strip_message(choice.get("delta", {}), keep_reasoning)
-                return ("data: " + json.dumps(event) + "\n").encode("utf-8")
+                    choice.get("delta", {}).pop("hermes_reasoning_summary", None)
+                return ("data: " + json.dumps(event) + "\n").encode()
             except (ValueError, TypeError, AttributeError):
-                pass
-        return line + b"\n"
+                return b'data: {"error":{"type":"upstream_error","message":"Invalid upstream event"}}\n'
+        return b""
 
     buf = b""
     for raw_chunk in resp.iter_content(chunk_size=None):
@@ -3404,14 +3490,17 @@ def _merge_anthropic_content(existing, incoming) -> list | str:
     return (existing + "\n" + incoming) if existing else incoming
 
 
-def _to_anthropic_body(payload: dict, model: str) -> dict:
+def _to_anthropic_body(payload: dict, model: str, *, native_turns=None) -> dict:
     """Convert an OpenAI chat-completions request body to Anthropic Messages format.
     Image content (image_url blocks) is translated to Anthropic image blocks so
     vision requests work correctly when routed to Claude.
     """
     system_parts = []
     messages = []
-    for msg in payload.get("messages", []):
+    for index, msg in enumerate(payload.get("messages", [])):
+        if native_turns and index in native_turns:
+            messages.append({"role": "assistant", "content": native_turns[index].native})
+            continue
         role = msg.get("role", "")
         content = _openai_content_to_anthropic(msg.get("content", ""))
         if role in ("system", "developer"):
@@ -3878,6 +3967,9 @@ def _openai_stream_to_anthropic(gen):
                 obj = json.loads(data)
             except Exception:
                 continue
+            if obj.get("error"):
+                yield _sse("error", {"type": "error", "error": {"type": "api_error", "message": "Upstream stream failed"}})
+                return
             model  = obj.get("model") or model
             choice = (obj.get("choices") or [{}])[0]
             delta  = choice.get("delta") or {}
@@ -4289,12 +4381,9 @@ def forward(provider: dict, key: str, payload: dict, streaming: bool,
     # Anthropic uses a different wire format — translate and send directly.
     if provider.get("protocol") == "anthropic":
         model = _resolve_model(provider, payload, model)
-        cleaned = []
-        for msg in payload.get("messages", []):
-            m = dict(msg)
-            _strip_message(m)
-            cleaned.append(m)
-        body = _to_anthropic_body({**payload, "messages": cleaned}, model)
+        cleaned = _continued_messages(payload, provider, model)
+        body = _to_anthropic_body({**payload, "messages": cleaned}, model,
+                                  native_turns=getattr(payload, "turns", None))
         if output is not None:
             body["max_tokens"] = output
         body.update(reasoning["fields"])
@@ -4303,7 +4392,8 @@ def forward(provider: dict, key: str, payload: dict, streaming: bool,
         hdrs = {"x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"}
         try:
             return _HTTP.post("https://api.anthropic.com/v1/messages",
-                              headers=hdrs, json=body, stream=streaming, timeout=_upstream_timeout())
+                              headers=hdrs, json=body, stream=streaming, timeout=_upstream_timeout(),
+                              **({"allow_redirects": False} if payload.get("tools") else {}))
         except requests.exceptions.RequestException as e:
             log.error(f"  Network error → anthropic: {e}")
             return None
@@ -4319,18 +4409,8 @@ def forward(provider: dict, key: str, payload: dict, streaming: bool,
     # Use the model the failover loop chose (else placeholder → provider's primary)
     body["model"] = _resolve_model(provider, payload, model)
 
-    # Strip thinking fields from conversation history before forwarding.
-    # History bound for a reasoning-echo model family keeps its
-    # reasoning_content: those upstreams 400 a tool-carrying request whose
-    # earlier turns arrive without it (see _requires_reasoning_echo).
     if "messages" in body:
-        keep_reasoning = not reasoning["strict"] and _requires_reasoning_echo(body["model"], provider)
-        cleaned = []
-        for msg in body["messages"]:
-            m = dict(msg)
-            _strip_message(m, keep_reasoning=keep_reasoning)
-            cleaned.append(m)
-        body["messages"] = cleaned
+        body["messages"] = _continued_messages(payload, provider, body["model"])
 
     # Strip top-level thinking fields (Gemini sometimes adds these)
     body.pop("think", None)
@@ -4366,7 +4446,7 @@ def forward(provider: dict, key: str, payload: dict, streaming: bool,
 
     url = provider["base_url"].rstrip("/") + "/chat/completions"
     try:
-        return _HTTP.post(url, headers=headers, json=body, stream=streaming, timeout=_upstream_timeout(), **_no_redirects(provider))
+        return _HTTP.post(url, headers=headers, json=body, stream=streaming, timeout=_upstream_timeout(), **({"allow_redirects": False} if payload.get("tools") and _continuation_contract(provider, selected_model) else _no_redirects(provider)))
     except requests.exceptions.RequestException as e:
         log.error(f"  Network error → {provider['name']}: {e}")
         return None
@@ -4672,7 +4752,7 @@ def _reasoning_error(exc):
 
 @app.after_request
 def _reasoning_headers(response):
-    if getattr(g, "show_reasoning_summary", False):
+    if getattr(g, "show_reasoning_summary", False) or getattr(g, "private_tool_request", False):
         response.headers["Cache-Control"] = "no-store"
     info = getattr(g, "reasoning_result", None)
     if info and response.status_code < 400:
@@ -5137,6 +5217,28 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
         payload = {**payload, "model": ROUTER_MODEL}
 
     messages = payload.get("messages", [])
+    session = ((request.view_args or {}).get("session_id") if has_request_context() else None)
+    owner = continuity.digest((_caller_token() if has_request_context() else "", session, session_affinity_id))
+    try:
+        private_top_level = reasoning_policy.PRIVATE_FIELDS.difference({"thinking", "think", "reasoning"})
+        if (private_top_level.intersection(payload) or reasoning_policy.has_private_state(messages)
+                or reasoning_policy.has_private_state(payload.get("input"))
+                or reasoning_policy.has_private_state(payload.get("extra_content"))):
+            raise continuity.ContinuationError()
+        turns = _continuations.claim(owner, messages, payload.get("tools"))
+    except (ValueError, TypeError, AttributeError):
+        return ("error", {"error": {"message": str(continuity.ContinuationError()), "code": "reasoning_continuity_unsupported",
+                                    "type": "invalid_request_error"}}, 400)
+    if has_request_context() and (turns or payload.get("tools")):
+        g.private_tool_request = True
+    if turns:
+        limits = _caller_limits() if has_request_context() else {}
+        if limits.get("cost_per_day") or limits.get("tokens_per_day"):
+            return ("error", {"error": {"message": "Budgeted keys cannot reserve private tool input",
+                                        "type": "invalid_request_error"}}, 400)
+        payload = _ContinuationPayload(payload, turns)
+    reasoning_cache = reasoning_cache and not turns and not payload.get("tools") and not any(
+        msg.get("tool_calls") or msg.get("hermes_continuation") or msg.get("role") == "tool" for msg in messages)
 
     context_config = getattr(g, "context_config", _CONTEXT_CONFIG) if has_request_context() else _CONTEXT_CONFIG
     context_pool = getattr(g, "context_client_pool", None) if has_request_context() else None
@@ -5155,6 +5257,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
         ns += ":claude-only"
     strict_client = has_request_context() and getattr(g, "strict_client_tools", False)
     private_context = has_request_context() and getattr(g, "managed_session", False)
+    private_context = private_context or bool(turns) or bool(payload.get("tools"))
     if has_request_context() and getattr(g, "session_summary_call", False):
         tool_loop = False
     if strict_client and payload.get("tools"):
@@ -5188,7 +5291,17 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
         # Include tool definitions and tool arguments in the context estimate.
         est_tokens = max(est_tokens, _estimated_tokens([{"role": "user", "content":
             json.dumps({k: payload[k] for k in ("messages", "tools") if k in payload}, ensure_ascii=False)}]))
+    if turns:
+        # Stored state is not present in the public payload used for client
+        # preflight. Use a conservative byte ceiling for the reconstructed input.
+        est_tokens = len(json.dumps(payload).encode()) + sum(turn.size for turn in turns.values())
     ordered    = _ordered_providers(payload, prefer_local, workload_hint)
+    if turns:
+        origin = next(iter(turns.values())).origin
+        ordered = [c for c in ordered if continuity.destination(c["provider"], c["model"]) == origin]
+        if not ordered:
+            return ("error", {"error": {"message": "Originating private tool destination unavailable",
+                                        "code": "reasoning_continuity_unsupported"}}, 400)
     if claude_only:
         ordered = [c for c in ordered if _claude_candidate(c["provider"], c["model"])]
     try:
@@ -5262,6 +5375,16 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
 
         if context_pool is not None and (name, model) not in context_pool:
             continue
+        forward_payload = payload
+        candidate_tokens = est_tokens
+        if payload.get("tools") and _continuation_contract(provider, model) == "echo":
+            past = _continuations.history(owner, messages, payload["tools"], continuity.destination(provider, model),
+                                          session=bool(session or session_affinity_id))
+            if past:
+                if _caller_limits().get("cost_per_day") or _caller_limits().get("tokens_per_day"):
+                    continue
+                forward_payload = _ContinuationPayload(payload, {**past, **turns})
+                candidate_tokens = len(json.dumps(payload).encode()) + sum(t.size for t in forward_payload.turns.values())
         limits = _context_limits(provider, model, context_config)
         if strict_client and limits is None:
             continue
@@ -5272,7 +5395,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
             requested_output = _output_bound(payload, provider, model) or 0
             if type(requested_output) is not int or requested_output < 0:
                 continue
-            if requested_output > limits["max_output_tokens"] or est_tokens + requested_output > limits["context_window"]:
+            if requested_output > limits["max_output_tokens"] or candidate_tokens + requested_output > limits["context_window"]:
                 continue
 
         # Caller's access key is scoped to specific providers — skip anything else.
@@ -5289,7 +5412,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
         # Skip providers whose payload ceiling this request would exceed
         # (e.g. Groq's free TPM) — avoids a guaranteed 413 round-trip. Provider-wide.
         cap = provider.get("skip_if_tokens_over", 0)
-        if cap and est_tokens > cap:
+        if cap and candidate_tokens > cap:
             log.info(f"⤳ skipping {name} (~{est_tokens} tok > {cap} cap)")
             skip_providers.add(name)
             continue
@@ -5315,15 +5438,29 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                 break
             if time.monotonic() >= _req_ctx.deadline:
                 return ("error", {"error": {"message": "Router request deadline exceeded", "type": "router_timeout"}}, 504)
-            key = _snapshot_key(provider, model)
+            pin = next((turn.credential for turn in turns.values() if turn.credential), None)
+            if pin:
+                # Signed native state can be scoped to the upstream account.
+                # Restrict pool selection before dispatch, including cooling keys.
+                allowed = [k for k in provider.get("keys", []) if continuity.digest(k) == pin]
+                key = pool.get_key(name, model, allowed) if allowed else None
+                if key and continuity.digest(key) != pin:
+                    key = None
+            else:
+                key = _snapshot_key(provider, model)
             if not key:
                 break   # all keys for this (provider, model) are cooling → next candidate
 
+            if turns and _req_ctx.attempts == 0:
+                try:
+                    _continuations.consume(next(reversed(turns.values())))
+                except continuity.ContinuationError as exc:
+                    return ("error", {"error": {"message": str(exc), "code": "reasoning_continuity_unsupported"}}, 400)
             log.info(f"→ Trying {name}/{model} ...{key[-6:]}")
             _req_ctx.attempts += 1
             t0   = time.time()
             try:
-                resp = forward(provider, key, payload, streaming, model)
+                resp = forward(provider, key, forward_payload, streaming, model)
             except ValueError as exc:
                 return ("error", {"error": {"message": str(exc), "type": "invalid_request_error"}}, 400)
             elapsed = time.time() - t0
@@ -5449,9 +5586,14 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                 if streaming:
                     if session_affinity_id is not None:
                         _session_affinity_set(session_affinity_id, name, model)
-                    gen = (_anthropic_streaming_generator(resp, summarize=summarize) if is_anthropic
-                           else _streaming_generator(
-                               resp, keep_reasoning=not reasoning["strict"] and _requires_reasoning_echo(model, provider)))
+                    contract = _continuation_contract(provider, model)
+                    if contract and payload.get("tools"):
+                        gen = _private_tool_stream(resp, contract, owner, continuity.destination(provider, model),
+                                                   payload, summarize, _req_ctx.deadline,
+                                                   continuity.digest(key) if contract in {"anthropic", "gemini"} else None)
+                    else:
+                        gen = (_anthropic_streaming_generator(resp, summarize=summarize) if is_anthropic
+                               else _streaming_generator(resp))
                     wrapped = _streaming_with_usage(_with_cleanup(resp, gen), name, model)
                     handed_off = True
                     return ("stream", wrapped, name)
@@ -5460,8 +5602,18 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                         raw = resp.json()
                     except Exception:
                         raw = None
-                    data = (_from_anthropic_response(raw, summarize=summarize) if (is_anthropic and isinstance(raw, dict))
-                            else raw)
+                    contract = _continuation_contract(provider, model)
+                    if contract and isinstance(raw, dict) and payload.get("tools"):
+                        try:
+                            data = _publish_tool_state(raw, contract, owner, continuity.destination(provider, model),
+                                                       payload, summarize, credential=continuity.digest(key)
+                                                       if contract in {"anthropic", "gemini"} else None)
+                        except (ValueError, TypeError, KeyError, AttributeError):
+                            return ("error", {"error": {"message": "Invalid upstream private tool turn",
+                                                        "type": "upstream_error"}}, 502)
+                    else:
+                        data = (_from_anthropic_response(raw, summarize=summarize) if is_anthropic and isinstance(raw, dict)
+                                else raw)
                     data, reasoning_error = _strict_completion(data, reasoning)
                     if reasoning_error:
                         _add_provider_tokens(name, data, model)
@@ -5498,8 +5650,10 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                         pool.mark_rate_limited(name, key, model, retry_after=30)
                         break
                     if not is_anthropic:
-                        _strip_response(
-                            data, keep_reasoning=not reasoning["strict"] and _requires_reasoning_echo(model, provider))
+                        if not contract or not payload.get("tools"):
+                            for choice in data.get("choices", []):
+                                choice.get("message", {}).pop("hermes_continuation", None)
+                        _strip_response(data)
                     _add_provider_tokens(name, data, model)
                     if not tool_loop and not strict_client and reasoning_cache and _DISABLED_MODELS is model_policy:
                         cache.set(payload, data, ns, query_emb)
