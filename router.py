@@ -4350,8 +4350,12 @@ def forward(provider: dict, key: str, payload: dict, streaming: bool,
     # Admission, context preflight and forwarding share one total output ceiling.
     if output is not None:
         fields = [f for f in ("max_tokens", "max_completion_tokens") if f in body]
-        for field in fields or ["max_tokens"]:
-            body[field] = output
+        if provider["name"] == "openai" and not provider.get("custom"):
+            body.pop("max_tokens", None)
+            body["max_completion_tokens"] = output
+        else:
+            for field in fields or ["max_tokens"]:
+                body[field] = output
 
     # Ask the provider to include usage in the final SSE chunk so _streaming_with_usage
     # can record actual tokens. Non-destructive: merges with any stream_options the
@@ -4752,7 +4756,7 @@ def _output_bound(payload, provider=None, model=None):
         values = [8192]
     if not values or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in values):
         return None
-    bound = max(values)
+    bound = min(values)
     context_bound = has_request_context() and (getattr(g, "context_client_pool", None) is not None
                                                or getattr(g, "strict_client_tools", False))
     if provider and not strict and not context_bound and _model_caps(provider["name"], model).get("reasoning"):
@@ -4782,7 +4786,8 @@ def _budget_candidate_allowed(provider, model, payload):
     if not limits.get("cost_per_day"):
         return True
     # Only plain-text token billing has a conservative bound in this release.
-    return (provider.get("name") not in ("codex", "anthropic") and _known_price(model)
+    return (provider.get("name") not in ("codex", "anthropic")
+            and provider.get("protocol") not in ("codex", "anthropic") and _known_price(model)
             and _output_bound(payload, provider, model) is not None)
 
 

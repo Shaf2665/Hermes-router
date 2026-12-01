@@ -236,6 +236,19 @@ def test_codex_does_not_promise_an_unenforceable_output_ceiling():
         assert router._reasoning_settings({"reasoning_effort": "low"}, provider, "gpt-5")["fields"] == {"reasoning": {"effort": "low"}}
 
 
+@pytest.mark.parametrize("streaming", [True, False])
+def test_openai_reasoning_uses_single_stricter_native_ceiling(setup, streaming, monkeypatch):
+    client, sent, _ = setup
+    monkeypatch.setitem(router.KEY_PROVIDER_SCOPE, "sk-test", {"openai"})
+    response = chat(client, {"X-Hermes-Reasoning": "low"}, model="o3",
+                    max_tokens=300, max_completion_tokens=120, stream=streaming)
+    assert response.status_code == 200
+    response.get_data()
+    openai = [body for body in sent if body["model"] == "o3"]
+    assert openai and openai[0]["max_completion_tokens"] == 120
+    assert "max_tokens" not in openai[0]
+
+
 def test_strict_stream_deadline_emits_error(setup, monkeypatch):
     now = [0]
     monkeypatch.setattr(router.time, "monotonic", lambda: now[0])
