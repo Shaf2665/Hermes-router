@@ -87,6 +87,10 @@ def test_summary_routing_accounting_restart_and_failed_main(tmp_path, monkeypatc
     assert send("forbidden").json["error"] == "session_summary_model_unavailable"
     assert len(calls) == before
     monkeypatch.delitem(router.KEY_MODEL_SCOPE, "sk-test")
+    with monkeypatch.context() as denied:
+        denied.setattr(router.key_usage, "reserve", lambda *args: (None, 30, "tokens_per_day"))
+        assert send("quota").status_code == 429
+        assert len(calls) == before
     fail_primary = True
     assert send("failed").status_code >= 400
     failed = c.get(url, headers=headers).json["data"][-1]
