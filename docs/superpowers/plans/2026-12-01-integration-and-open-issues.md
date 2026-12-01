@@ -1,5 +1,19 @@
 # Integration and open issues
 
+## Status on December 1
+
+The VM serves merged main `f530204`. All three configured providers reported
+ready after the update. Authenticated model discovery and reasoning discovery
+both succeeded. The draft remains separate from the live service. On the same
+VM, an isolated container passed 68 reasoning, session and supervisor tests at
+`718b43a` using test fixtures.
+
+| Issue | Available in the draft | Next completion gate |
+| --- | --- | --- |
+| #46 | Strict response validation, opt-in Anthropic summaries and exclusion of private reasoning from the response cache | Bind private tool-turn state to its originating model, provider and caller. Verify ordinary and streamed continuation and incompatible failover. |
+| #47 | Durable app-owned sessions, retry protection, tool pairing, windowing, live quota and retention settings, aggregate monitoring | Add opt-in, metered summary checkpoints. Test storage failures, migrations and runtime overhead. |
+| #48 | A disabled-by-default supervisor with local enable, disable, status and uninstall commands. A rate limit produces a session ID for manual review. | Verify quota exhaustion and enforce a hard spending limit for tool calls before automatic API fallback. Exercise exact-session resume across supported systems. |
+
 ## Merge sequence
 
 1. Merge [#56](https://github.com/Shaf2665/Hermes-router/pull/56) first. This brings
@@ -49,7 +63,9 @@
    summaries with metered cost and a checkpoint boundary, preserving protected
    instructions and whole tool-call/result groups.
 5. The application-key-owned dashboard supports list, inspect, rename, export
-   and delete. Add retention and quota controls and content-free metrics. Test restart, concurrent
+   and delete. The admin dashboard applies retention and quota changes live.
+   Metrics expose database size, availability, active sessions and turn states.
+   Test restart, concurrent
    writes, key revocation, retention, corruption/disk-full, CSRF and script
    injection. Measure latency and storage impact and document SQLite backup
    and single-instance limits.
