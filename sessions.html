@@ -130,6 +130,18 @@ function displayTurn(turn) {
       omitted_turns ? omitted_turns + " earlier turns omitted from inference" : "",
     ].join("\n");
   }
+  const checkpoint = turn.checkpoint || turn.output?.checkpoint;
+  if (checkpoint) {
+    const cost = checkpoint.cost_usd == null ? "price unavailable" : "$" + checkpoint.cost_usd + " estimated";
+    body.textContent += (body.textContent ? "\n" : "") + [
+      "Checkpoint from turn " + checkpoint.generated_on_turn,
+      checkpoint.covered_messages + " earlier messages covered",
+      "quoted message indices " + checkpoint.message_indices.join(", "),
+      checkpoint.provider + "/" + checkpoint.model,
+      checkpoint.usage.total_tokens + " " + (checkpoint.usage_source === "reported" ? "reported" : "estimated") + " tokens",
+      cost,
+    ].join(" · ");
+  }
   article.append(label, body);
   el("turns").append(article);
 }
