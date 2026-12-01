@@ -26,9 +26,10 @@
   forwarding if none is eligible. Keep portable history usable across
   providers. Cover tampering, expiry, cross-key use, stream cancellation,
   cache isolation, replay and incompatible failover.
-- Add summaries only for transports that explicitly provide a user-facing
-  summary. Preserve tool arguments and results, and keep private state out of
-  public responses, summaries, logs and managed transcripts.
+- Direct Anthropic chat now supports explicit provider-supplied summaries for
+  compatible thinking modes. Extend summaries only to transports with a verified
+  public summary contract. Keep private state out of responses, logs and
+  managed transcripts.
 - Verify output ceilings and cost admission per transport. Document the
   subscription Codex transport's limit or implement enforceable ceilings if
   the upstream contract supports them.
@@ -37,19 +38,18 @@
 
 1. Establish opt-in metadata CRUD, application-key ownership, versioned
    SQLite storage, quotas and retention. The first slice is on the local branch.
-2. Add transactional turn admission with a per-session in-flight gate and a
+2. The text-only preview adds transactional turn admission with a per-session in-flight gate and a
    unique idempotency key scoped to the session. Persist an immutable request
    digest. Return committed results on matching retry, and surface uncertain
    work after a crash so retries cannot repeat an upstream request silently.
-3. Reuse the existing router's access, budget and confirmed-capacity checks
-   for the managed inference entry point. Start with non-streaming turns.
-   Store only complete portable messages and pair tool results by call ID.
+3. The text-only preview reuses access, budget and confirmed-capacity checks.
+   Extend it to pair tool results by call ID and store portable tool messages.
    Add streams after terminal commit, disconnect and crash cases are covered.
-4. Add explicit rejection, windowing and opt-in summaries. Retain protected
-   instructions and whole tool-call/result groups. Meter summarization and
-   preserve the checkpoint boundary.
-5. Add an application-key-authorized dashboard and export path, retention
-   and quota controls, and content-free metrics. Test restart, concurrent
+4. The text preview supports rejection and explicit windowing. Add opt-in
+   summaries with metered cost and a checkpoint boundary, preserving protected
+   instructions and whole tool-call/result groups.
+5. The application-key-owned dashboard supports list, inspect, rename, export
+   and delete. Add retention and quota controls and content-free metrics. Test restart, concurrent
    writes, key revocation, retention, corruption/disk-full, CSRF and script
    injection. Measure latency and storage impact and document SQLite backup
    and single-instance limits.
@@ -63,9 +63,12 @@
 2. Validate bounded StopFailure hook events tied to the supervised process
    and exact session UUID. The documented hook exposes a generic rate-limit
    class and optional details. Require a verified quota-exhaustion signal
-   for automatic switching. With ambiguous events, offer the existing
-   manual resume path.
+   for automatic switching. The isolated supervisor preview reports generic
+   rate limits after the child exits and prints the session UUID for review.
 3. Require an eligible Claude model and an enforceable per-key cost budget.
+   Current cost-limited keys reject tool calls, so the coding workflow cannot
+   use that budget gate yet. Keep the supervisor on the manual review path
+   until bounded tool-call and Anthropic pricing admission are supported.
    Verify the original process exited and the exact session is resumable.
    Resume only with explicit child settings and without replaying the last
    request. Preserve shared Hermes processes and native client settings.

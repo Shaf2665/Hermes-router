@@ -3117,15 +3117,12 @@ def _requires_reasoning_echo(model: str | None, provider: dict | None = None) ->
 def _strip_message(msg: dict, keep_reasoning: bool = False):
     """Remove thinking fields from a message dict in-place. With
     `keep_reasoning`, `reasoning_content` survives (see above)."""
-    if not keep_reasoning:
-        msg.pop("reasoning_content", None)
-    msg.pop("reasoning", None)
-    msg.pop("think", None)
+    msg.pop("hermes_reasoning_summary", None)
+    for field in reasoning_policy.PRIVATE_FIELDS.intersection(msg):
+        if field != "reasoning_content" or not keep_reasoning:
+            del msg[field]
     if isinstance(msg.get("content"), list):
-        msg["content"] = [
-            b for b in msg["content"]
-            if b.get("type") not in ("thinking", "think")
-        ]
+        msg["content"] = reasoning_policy.public_output(msg["content"])
 
 
 def _strip_response(data: dict, keep_reasoning: bool = False):
@@ -3167,28 +3164,25 @@ def _streaming_generator(resp: requests.Response, keep_reasoning: bool = False):
     With `keep_reasoning`, `reasoning_content` deltas survive so the client
     can pass them back on the next turn (see _requires_reasoning_echo).
     """
+    def sanitize(line):
+        if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
+            try:
+                event = json.loads(line[5:])
+                for choice in event.get("choices", []):
+                    _strip_message(choice.get("delta", {}), keep_reasoning)
+                return ("data: " + json.dumps(event) + "\n").encode("utf-8")
+            except (ValueError, TypeError, AttributeError):
+                pass
+        return line + b"\n"
+
     buf = b""
     for raw_chunk in resp.iter_content(chunk_size=None):
         buf += raw_chunk
         while b"\n" in buf:
-            line_bytes, buf = buf.split(b"\n", 1)
-            line = line_bytes.decode("utf-8", errors="replace")
-            if line.startswith("data: ") and line != "data: [DONE]":
-                try:
-                    event = json.loads(line[6:])
-                    for choice in event.get("choices", []):
-                        delta = choice.get("delta", {})
-                        if not keep_reasoning:
-                            delta.pop("reasoning_content", None)
-                        delta.pop("reasoning", None)
-                        delta.pop("think", None)
-                    yield ("data: " + json.dumps(event) + "\n").encode("utf-8")
-                    continue
-                except (json.JSONDecodeError, Exception):
-                    pass
-            yield (line + "\n").encode("utf-8")
+            line, buf = buf.split(b"\n", 1)
+            yield sanitize(line)
     if buf:
-        yield buf
+        yield sanitize(buf)
 
 
 class _ManagedStream:
@@ -3504,7 +3498,10 @@ def _to_anthropic_body(payload: dict, model: str) -> dict:
     return body
 
 
-def _from_anthropic_response(data: dict) -> dict:
+_REASONING_SUMMARY_LIMIT = 32768
+
+
+def _from_anthropic_response(data: dict, *, summarize=False) -> dict:
     """Convert an Anthropic Messages response to OpenAI chat-completion format."""
     content = "".join(
         b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
@@ -3512,6 +3509,18 @@ def _from_anthropic_response(data: dict) -> dict:
     stop_reason = data.get("stop_reason", "end_turn")
     finish_reason = _anthropic_finish_reason(stop_reason)
     message = {"role": "assistant", "content": content}
+    if summarize:
+        summaries = []
+        remaining = _REASONING_SUMMARY_LIMIT
+        for block in data.get("content", []):
+            summary = block.get("thinking")
+            if block.get("type") == "thinking" and isinstance(summary, str) and summary:
+                summaries.append(summary[:remaining])
+                remaining -= len(summaries[-1])
+                if remaining == 0:
+                    break
+        if summaries:
+            message["hermes_reasoning_summary"] = "".join(summaries)
     calls = [{"id": b["id"], "type": "function",
               "function": {"name": b["name"], "arguments": json.dumps(b.get("input", {}))}}
              for b in data.get("content", []) if b.get("type") == "tool_use"]
@@ -3551,7 +3560,7 @@ def _anthropic_finish_reason(reason):
             "refusal": "content_filter"}.get(reason, "stop")
 
 
-def _anthropic_streaming_generator(resp: requests.Response):
+def _anthropic_streaming_generator(resp: requests.Response, *, summarize=False):
     """Translate native text and structured tool events without interpreting text."""
     msg_id = f"chatcmpl-{int(time.time())}"
     model = ""
@@ -3559,6 +3568,8 @@ def _anthropic_streaming_generator(resp: requests.Response):
     finish_reason = "stop"
     usage = {}
     tools = {}  # Anthropic content index -> contiguous OpenAI tool index/state
+    thinking_blocks = set()
+    summary_remaining = _REASONING_SUMMARY_LIMIT
 
     def chunk(delta, finish=None):
         return ("data: " + json.dumps({
@@ -3605,16 +3616,31 @@ def _anthropic_streaming_generator(resp: requests.Response):
                     "type": "function", "function": {"name": block["name"], "arguments": ""}}]})
             elif block.get("type") == "text" and block.get("text"):
                 yield chunk({"content": block["text"]})
+            elif summarize and block.get("type") == "thinking":
+                thinking_blocks.add(index)
+                text = block.get("thinking")
+                if isinstance(text, str) and text and summary_remaining:
+                    part = text[:summary_remaining]
+                    summary_remaining -= len(part)
+                    yield chunk({"hermes_reasoning_summary": part})
         elif etype == "content_block_delta":
             delta = event.get("delta", {})
             if delta.get("type") == "text_delta":
                 yield chunk({"content": delta.get("text", "")})
+            elif delta.get("type") == "thinking_delta" and index in thinking_blocks:
+                text = delta.get("thinking")
+                if isinstance(text, str) and text and summary_remaining:
+                    part = text[:summary_remaining]
+                    summary_remaining -= len(part)
+                    yield chunk({"hermes_reasoning_summary": part})
             elif delta.get("type") == "input_json_delta" and index in tools:
                 partial = delta.get("partial_json", "")
                 if partial:
                     tools[index]["has_delta"] = True
                     yield chunk({"tool_calls": [{"index": tools[index]["index"],
                                                  "function": {"arguments": partial}}]})
+        elif etype == "content_block_stop" and index in thinking_blocks:
+            thinking_blocks.discard(index)
         elif etype == "content_block_stop" and index in tools:
             tool = tools[index]
             if not tool["has_delta"]:
@@ -4449,17 +4475,6 @@ def _auth_check():
         g.caller_models = set(models) if models is not None else None
 
 
-if os.environ.get("HR_MANAGED_SESSIONS") == "1":
-    from session_api import register_session_routes
-    from session_store import SessionStore
-
-    session_path = Path(os.environ.get("HR_SESSION_DB") or
-                        Path(key_usage.path).with_name("sessions.db"))
-    session_api = Blueprint("managed_sessions", __name__)
-    register_session_routes(session_api, SessionStore(session_path), _auth_check, _caller_token)
-    app.register_blueprint(session_api, url_prefix="/v1/sessions")
-
-
 def _caller_limits():
     if not has_request_context():
         return {}
@@ -4604,8 +4619,15 @@ def _reasoning_settings(payload, provider, model):
     if policy["strict"] and has_request_context() and getattr(g, "reasoning_private_input", False):
         raise reasoning_policy.PolicyError("Private reasoning history cannot be used with explicit reasoning controls",
                                            "reasoning_continuity_unsupported")
-    return reasoning_policy.native_settings(provider, model, policy, payload,
-                                             _output_bound(payload, provider, model))
+    settings = reasoning_policy.native_settings(provider, model, policy, payload,
+                                                 _output_bound(payload, provider, model))
+    if has_request_context() and getattr(g, "show_reasoning_summary", False):
+        thinking = settings["fields"].get("thinking", {})
+        if (provider.get("protocol") != "anthropic" or provider.get("name") != "anthropic"
+                or thinking.get("type") not in {"adaptive", "enabled"}):
+            raise reasoning_policy.PolicyError("Summaries require a supported native Anthropic thinking mode")
+        thinking["display"] = "summarized"
+    return settings
 
 
 def _reasoning_candidates(candidates, payload):
@@ -4635,6 +4657,8 @@ def _reasoning_error(exc):
 
 @app.after_request
 def _reasoning_headers(response):
+    if getattr(g, "show_reasoning_summary", False):
+        response.headers["Cache-Control"] = "no-store"
     info = getattr(g, "reasoning_result", None)
     if info and response.status_code < 400:
         response.headers["X-Hermes-Reasoning-Requested"] = info["requested"]
@@ -4829,6 +4853,7 @@ def _record_request_tokens(token: str, payload: dict, result):
 
 
 _DASHBOARD_HTML = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+_MANAGED_SESSIONS = os.environ.get("HR_MANAGED_SESSIONS") == "1"
 
 
 @app.route("/")
@@ -4844,7 +4869,9 @@ def dashboard():
     """Self-contained monitoring dashboard. Opens in any browser.
     Polls /v1/status, /v1/usage, and /v1/logs every 5 seconds.
     Prompts for the proxy API key on first load (stored in localStorage)."""
-    return Response(_DASHBOARD_HTML, content_type="text/html; charset=utf-8")
+    return Response(_DASHBOARD_HTML.replace("<!-- managed-sessions-link -->",
+                    '<a class="nav-item" href="/sessions">Sessions</a>' if _MANAGED_SESSIONS else ""),
+                    content_type="text/html; charset=utf-8")
 
 
 @app.route("/favicon.ico")
@@ -4882,7 +4909,7 @@ def _context_limits(provider, model, config):
             or context_policy.discovered_limits(_model_caps(provider["name"], model)))
 
 
-def _context_candidates(config):
+def _context_candidates(config, payload=None):
     providers, models = _caller_scope(), _caller_models()
     result = []
     for provider in PROVIDERS:
@@ -4895,25 +4922,28 @@ def _context_candidates(config):
         for model in _enabled_provider_models(provider):
             if has_request_context() and getattr(g, "claude_only", False) and not _claude_candidate(provider, model):
                 continue
-            if has_request_context() and getattr(g, "strict_client_tools", False) and not _model_has_confirmed_tool_support(provider["name"], model):
+            if payload is None and has_request_context() and getattr(g, "strict_client_tools", False) and not _model_has_confirmed_tool_support(provider["name"], model):
                 continue
             if models is not None and model not in models:
                 continue
-            if not _model_supports_tools(provider["name"], model):
+            if payload is None and not _model_supports_tools(provider["name"], model):
                 continue
             budget = context_policy.candidate_budget(
                 _context_limits(provider, model, config), config["context_window"], provider)
             if budget:
                 try:
-                    _reasoning_settings({"tools": [{"type": "function"}], "max_tokens": budget["max_output_tokens"]}, provider, model)
+                    sizing = {"tools": [{"type": "function"}], "max_tokens": budget["max_output_tokens"]}
+                    _reasoning_settings(sizing if payload is None else payload, provider, model)
                 except reasoning_policy.PolicyError:
                     continue
                 result.append({"provider": provider, "model": model, "budget": budget})
     return result
 
 
-def _client_context(config):
-    result = context_policy.client_config(ROUTER_MODEL, config, _context_candidates(config))
+def _client_context(config, candidates=None):
+    if candidates is None:
+        candidates = _context_candidates(config)
+    result = context_policy.client_config(ROUTER_MODEL, config, candidates)
     reasoning_config, control = _reasoning_snapshot({})
     result["revision"] = hashlib.sha256((result["revision"] + reasoning_policy.revision(reasoning_config, control)).encode()).hexdigest()
     return result
@@ -4952,15 +4982,16 @@ def _claude_candidate(provider, model):
             (provider.get("name") == "openrouter" and model.startswith("anthropic/claude-")))
 
 
-def _check_client_context(payload):
+def _check_client_context(payload, *, managed=False, window=False):
     # Immutable request snapshot: a settings edit affects the next request,
     # never halfway through an existing request's failover chain.
     g.context_config = _CONTEXT_CONFIG
     revision = request.headers.get("X-Hermes-Config-Revision")
-    if revision is None:
+    if revision is None and not managed:
         return None
-    config = _client_context(g.context_config)
-    if revision != config["revision"]:
+    candidates = _context_candidates(g.context_config, payload if managed else None)
+    config = _client_context(g.context_config, candidates)
+    if revision is not None and revision != config["revision"]:
         return jsonify({"error": {"code": "client_config_changed", "message":
             "Router context settings changed. Refresh model information and retry."}}), 409
     model = config["model"]
@@ -4968,17 +4999,30 @@ def _check_client_context(payload):
         return jsonify({"error": {"code": "context_unavailable", "message": config["reason"]}}), 503
     # Conservative across tokenizers, including tool schemas and arguments.
     content = {k: payload[k] for k in ("messages", "tools") if k in payload}
-    input_bound = len(json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    def json_bytes(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
     outputs = [payload.get("max_tokens")]
     if "max_completion_tokens" in payload:
         outputs.append(payload["max_completion_tokens"])
     if any(type(output) is not int or not 0 < output <= model["max_output_tokens"] for output in outputs):
         return jsonify({"error": {"code": "context_output_limit", "message": "Invalid client output budget"}}), 400
+    input_bound = json_bytes(content)
+    if window:
+        # The managed preview stores only complete user/assistant text pairs.
+        # Always keep the incoming user message and report every dropped pair.
+        history = content["messages"]
+        start = 0
+        while start < len(history) - 1 and input_bound > model["max_input_tokens"]:
+            input_bound -= json_bytes(history[start]) + json_bytes(history[start + 1]) + 2
+            start += 2
+        del history[:start]
+        g.managed_turns_dropped = start // 2
     if input_bound > model["max_input_tokens"]:
         return jsonify({"error": {"code": "context_input_limit", "message":
             "Conversation exceeds the current router input budget. Start a shorter conversation."}}), 400
     g.context_client_revision = config["revision"]
-    g.context_client_pool = {(c["provider"]["name"], c["model"]) for c in _context_candidates(g.context_config)}
+    g.context_client_pool = {(c["provider"]["name"], c["model"]) for c in candidates}
     return None
 
 
@@ -5043,7 +5087,8 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
     ns += ":reasoning:" + reasoning_policy.revision(reasoning_config, control)
     # Mixed/default overrides can change candidate policy. Keep diagnostics bound
     # to the actual attempt by not caching this first strict-policy release.
-    reasoning_cache = (not control.get("native") and control.get("level", "auto") == "auto"
+    reasoning_cache = (not (has_request_context() and getattr(g, "show_reasoning_summary", False))
+                       and not control.get("native") and control.get("level", "auto") == "auto"
                        and (control.get("level") == "auto" or
                             all(v == "auto" for v in [reasoning_config["default"],
                                 *reasoning_config["providers"].values(), *reasoning_config["models"].values()])))
@@ -5083,6 +5128,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
     if claude_only:
         ns += ":claude-only"
     strict_client = has_request_context() and getattr(g, "strict_client_tools", False)
+    private_context = has_request_context() and getattr(g, "managed_session", False)
     if strict_client and payload.get("tools"):
         tool_loop = True
 
@@ -5275,12 +5321,13 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                 if resp.status_code in (401, 403):
                     stats.record_error(name)
                     btxt = (resp.text or "")[:300]
+                    log_detail = "" if private_context else btxt
                     # Some gateways (e.g. OpenCode) return a MODEL-level rejection as a
                     # 401 — an ended free promo, an unsupported/paywalled model. That's
                     # not a credential problem, so skip just this model and try the
                     # provider's next one instead of disabling the whole provider.
                     if re.search(r"modelerror|not supported|promotion has ended|subscrib|no payment|credits", btxt, re.I):
-                        log.warning(f"  {name}/{model} {resp.status_code} model-level — skipping this model: {btxt[:160]}")
+                        log.warning(f"  {name}/{model} {resp.status_code} model-level — skipping this model: {log_detail[:160]}")
                         break
                     # Genuine auth/permission failure — won't work for any model here.
                     # Also count it against the circuit breaker: record_error() alone only
@@ -5290,7 +5337,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                     # of tripping the breaker and cooling down like any other unhealthy
                     # provider (e.g. a key configured for a paid tier the account never
                     # actually enabled, like OpenCode Go without Go billing turned on).
-                    log.error(f"  {name} {resp.status_code} — auth, skipping provider: {btxt[:200]}")
+                    log.error(f"  {name} {resp.status_code} — auth, skipping provider: {log_detail[:200]}")
                     stats.record_health(name, False)
                     skip_providers.add(name)
                     break
@@ -5298,7 +5345,8 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                 if resp.status_code in (400, 404):
                     stats.record_error(name)
                     # model-specific (e.g. bad model name) — just skip this candidate.
-                    log.warning(f"  {name}/{model} {resp.status_code} — skipping this model: {resp.text[:150]}")
+                    detail = "" if private_context else resp.text[:150]
+                    log.warning(f"  {name}/{model} {resp.status_code} — skipping this model: {detail}")
                     break
 
                 if resp.status_code == 413:
@@ -5369,10 +5417,11 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                     stats.record_success(name, elapsed)
                     stats.record_health(name, True)
                     return ("json", data)
+                summarize = is_anthropic and reasoning["fields"].get("thinking", {}).get("display") == "summarized"
                 if streaming:
                     if session_affinity_id is not None:
                         _session_affinity_set(session_affinity_id, name, model)
-                    gen = (_anthropic_streaming_generator(resp) if is_anthropic
+                    gen = (_anthropic_streaming_generator(resp, summarize=summarize) if is_anthropic
                            else _streaming_generator(
                                resp, keep_reasoning=not reasoning["strict"] and _requires_reasoning_echo(model, provider)))
                     wrapped = _streaming_with_usage(_with_cleanup(resp, gen), name, model)
@@ -5383,7 +5432,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                         raw = resp.json()
                     except Exception:
                         raw = None
-                    data = (_from_anthropic_response(raw) if (is_anthropic and isinstance(raw, dict))
+                    data = (_from_anthropic_response(raw, summarize=summarize) if (is_anthropic and isinstance(raw, dict))
                             else raw)
                     data, reasoning_error = _strict_completion(data, reasoning)
                     if reasoning_error:
@@ -5411,7 +5460,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                             "resourceexhausted", "resource exhausted", "request limit reached",
                             "rate limit", "too many requests", "quota", "overloaded"))
                         (log.debug if _transient else log.warning)(
-                            f"  {name}/{model} 2xx without choices — cascading: {str(emsg)[:140]}")
+                            f"  {name}/{model} 2xx without choices — cascading: {'' if private_context else str(emsg)[:140]}")
                         pool.mark_rate_limited(name, key, model, retry_after=30)
                         break
                     if not _completion_has_output(data):
@@ -5503,6 +5552,10 @@ def chat():
                                   "type": "invalid_request_error"}}), 400
 
     try:
+        summary = request.headers.get("X-Hermes-Reasoning-Summary")
+        if summary is not None and summary != "1":
+            raise reasoning_policy.PolicyError("X-Hermes-Reasoning-Summary must be 1", "invalid_reasoning_control")
+        g.show_reasoning_summary = summary == "1"
         _prepare_reasoning(payload)
     except reasoning_policy.PolicyError as exc:
         return _reasoning_error(exc)
@@ -6965,6 +7018,64 @@ def metrics():
          [({"key": k[-6:]}, key_usage.snapshot(k)["req_total"]) for k in PROXY_API_KEYS])
 
     return Response("\n".join(out) + "\n", content_type="text/plain; version=0.0.4")
+
+
+def _managed_session_completion(token, messages, max_tokens, context):
+    payload = {"model": ROUTER_MODEL, "messages": messages, "max_tokens": max_tokens}
+    g.strict_client_tools = True
+    g.managed_session = True
+    try:
+        _prepare_reasoning(payload)
+    except reasoning_policy.PolicyError as exc:
+        return None, _reasoning_error(exc)
+    context_error = _check_client_context(payload, managed=True, window=context == "window")
+    if context_error:
+        return None, context_error
+    gate = _admit_request(token, payload)
+    if gate:
+        return None, gate
+
+    started = time.time()
+    result = _route_completion(payload, False, _cache_ns())
+    _record_request_tokens(token, payload, result)
+    _log_completion(token, "managed_session", payload, result, time.time() - started)
+    if result[0] != "json":
+        return None, (jsonify(error="session_inference_failed"), result[2])
+    data = result[1]
+    choices = data.get("choices")
+    choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
+    message = choice.get("message") if isinstance(choice, dict) and choice.get("finish_reason") == "stop" else None
+    if not isinstance(message, dict) or message.get("tool_calls"):
+        return None, (jsonify(error="invalid_session_completion"), 502)
+    usage = data.get("usage")
+    counts = {field: usage[field] for field in ("prompt_tokens", "completion_tokens", "total_tokens")
+              if isinstance(usage, dict) and type(usage.get(field)) is int and usage[field] >= 0}
+    return {"content": message.get("content"), "provider": _req_ctx.provider,
+            "model": _req_ctx.model, "usage": counts,
+            "omitted_turns": getattr(g, "managed_turns_dropped", 0)}, None
+
+
+if _MANAGED_SESSIONS:
+    from session_api import register_session_routes
+    from session_store import SessionStore
+
+    session_path = Path(os.environ.get("HR_SESSION_DB") or
+                        Path(key_usage.path).with_name("sessions.db"))
+    session_api = Blueprint("managed_sessions", __name__)
+    register_session_routes(session_api, SessionStore(session_path),
+                            _auth_check, _caller_token, _managed_session_completion)
+    app.register_blueprint(session_api, url_prefix="/v1/sessions")
+    _SESSIONS_HTML = Path(__file__).with_name("sessions.html").read_text(encoding="utf-8")
+
+    @app.route("/sessions")
+    def sessions_dashboard():
+        nonce = secrets.token_urlsafe(24)
+        return Response(_SESSIONS_HTML.replace("__SESSION_NONCE__", nonce), mimetype="text/html",
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                                 "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'; "
+                                 f"style-src 'nonce-{nonce}'; connect-src 'self'; "
+                                 "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"})
+
 
 
 if __name__ == "__main__":

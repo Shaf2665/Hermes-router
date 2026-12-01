@@ -1,10 +1,10 @@
-"""Opt-in routes for application-key-owned session metadata."""
+"""Opt-in routes for application-key-owned sessions."""
 import re
 import sqlite3
 
 from flask import jsonify, request
 
-from session_store import SessionQuotaError
+from session_store import SessionQuotaError, SessionTurnError
 
 
 def _valid_text(value, max_length):
@@ -27,7 +27,7 @@ def _metadata_fields(body):
     return body
 
 
-def register_session_routes(api, store, auth_check, caller_token):
+def register_session_routes(api, store, auth_check, caller_token, infer):
     api.before_request(auth_check)
 
     @api.after_request
@@ -79,3 +79,50 @@ def register_session_routes(api, store, auth_check, caller_token):
         if result is None:
             return jsonify(error="session_not_found"), 404
         return jsonify(result)
+
+
+    @api.errorhandler(SessionTurnError)
+    def turn_error(error):
+        return jsonify(error=error.code), error.status
+
+    @api.route("/<session_id>/messages", methods=["GET", "POST"])
+    def messages(session_id):
+        key = caller_token()
+        if not re.fullmatch(r"[0-9a-f]{32}", session_id):
+            return jsonify(error="session_not_found"), 404
+        if request.method == "GET":
+            after = request.args.get("cursor", "0")
+            limit = request.args.get("limit", "25")
+            if not re.fullmatch(r"[0-9]{1,18}", after) or not re.fullmatch(
+                r"[0-9]{1,3}", limit
+            ) or not 1 <= int(limit) <= 100:
+                return jsonify(error="invalid_session_pagination"), 400
+            return jsonify(store.turns(key, session_id, int(after), int(limit)))
+
+        retry_key = request.headers.get("Idempotency-Key", "")
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", retry_key):
+            return jsonify(error="invalid_idempotency_key"), 400
+        body = request.get_json(silent=True)
+        if (not isinstance(body, dict) or set(body) - {"content", "max_tokens", "context"}
+                or body.get("context", "reject") not in ("reject", "window")
+                or not _valid_text(body.get("content"), 16384) or not body["content"].strip()
+                or type(body.get("max_tokens")) is not int or not 1 <= body["max_tokens"] <= 16384):
+            return jsonify(error="invalid_session_message"), 400
+        body.setdefault("context", "reject")
+        content = body["content"]
+        seq, history = store.begin_turn(
+            key, session_id, retry_key, body, request.headers.get("X-Hermes-Reasoning")
+        )
+        if seq is None:
+            return jsonify(history)
+        history.append({"role": "user", "content": content})
+        result, error = infer(key, history, body["max_tokens"], body["context"])
+        if error is not None:
+            store.finish_turn(key, session_id, seq)
+            return error
+        if not _valid_text(result.get("content"), 32768) or not result["content"].strip():
+            store.finish_turn(key, session_id, seq)
+            return jsonify(error="invalid_session_completion"), 502
+        output = {"id": seq, **result}
+        store.finish_turn(key, session_id, seq, content=content, output=output)
+        return jsonify(output)

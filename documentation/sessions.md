@@ -1,6 +1,6 @@
 # Managed sessions preview
 
-Set `HR_MANAGED_SESSIONS=1` and restart the router to enable the session metadata
+Set `HR_MANAGED_SESSIONS=1` and restart the router to enable the managed sessions
 API. Set `HR_SESSION_DB` to a dedicated file in a private, persistent directory.
 The default is `sessions.db` alongside `HR_USAGE_DB`, including on the Compose
 data volume. Use SQLite 3.35 or later. Back up the database using SQLite's online
@@ -18,13 +18,44 @@ Keep secrets out of titles and metadata. Use HTTPS for connections off loopback.
 | `GET /v1/sessions?limit=25&cursor=…` | List the caller's active sessions. Omit the cursor for the first page and use `next_cursor` to continue. |
 | `GET /v1/sessions/{id}` | Return title, metadata, and creation, update, and expiry times as Unix seconds. |
 | `PATCH /v1/sessions/{id}` | Replace the supplied title and/or metadata. Fields omitted from the request keep their current values. |
-| `DELETE /v1/sessions/{id}` | Delete the metadata. Returns 204. Existing backups retain their copies until removed. |
+| `DELETE /v1/sessions/{id}` | Delete the session and its stored turns. Returns 204. Existing backups retain their copies until removed. |
 
 An unknown, expired, or other key's ID returns 404. An invalid key returns 401.
 Invalid input returns 400, a reached per-key quota returns 429, and a database
 failure returns 503. The preview allows up to 100 active sessions per key. They
 expire 30 days after creation and are pruned when a caller creates a session.
 
-This preview stores metadata only. Continue supplying full history to existing
-inference endpoints. Managed turns, transcript history, and context compaction
-are future work. The database is local to one Hermes installation.
+## Send and resume a managed turn
+
+Post `{"content":"What should I do next?","max_tokens":256}` to
+`/v1/sessions/{id}/messages` with a unique `Idempotency-Key` header.
+Send only the new user message. Hermes reconstructs the committed history and
+routes it using the application's model scope, rate limits, and budget. The
+response includes the turn ID, assistant text, provider, model, and any reported
+token counts. The request must fit the confirmed context and output budgets of
+the eligible pool. By default, the router rejects oversized history before
+forwarding. Set `"context":"window"` to omit the oldest complete text pairs
+until the request fits. `omitted_turns` tells you how many pairs were omitted.
+Windowing leaves the stored transcript intact and always keeps the new message.
+
+`GET /v1/sessions/{id}/messages?limit=25&cursor=0` lists ordered turn records.
+Use the returned `next_cursor` for the next page. Committed records include
+user input and assistant output. Failed and pending records contain status and
+timing only. The API stores at most 100 turn records per session.
+
+A matching retry returns the committed result without forwarding. Changing
+the body or reasoning preference under the same key returns a conflict.
+A concurrent request or an interrupted operation with an uncertain outcome
+leaves a pending record. Review it before choosing to continue in a new
+session. A failed turn's key cannot be reused. A pending turn does not
+automatically retry after a server restart. If you delete a session while a
+turn is in flight, the provider may finish and charge for that turn, but
+Hermes cannot attach the result to the deleted session.
+
+The **Sessions** link in the router dashboard opens an application-key-owned
+view. Enter the owning key to list, inspect, rename, export, or delete a session.
+The browser holds the key only until you clear the view or leave the page.
+
+The preview handles non-streaming text and retains the whole committed
+transcript. Streaming, tool turns, and summarization are outside this preview. Continue supplying full history to existing
+inference endpoints. SQLite storage is local to a single installation.

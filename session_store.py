@@ -1,4 +1,4 @@
-"""Local, application-key-owned session metadata for managed conversations."""
+"""Local, application-key-owned sessions and durable non-streaming turns."""
 import hashlib
 import json
 import os
@@ -11,6 +11,13 @@ from contextlib import contextmanager
 
 class SessionQuotaError(Exception):
     pass
+
+
+class SessionTurnError(Exception):
+    def __init__(self, code, status=409):
+        super().__init__(code)
+        self.code = code
+        self.status = status
 
 
 class SessionStore:
@@ -38,7 +45,19 @@ class SessionStore:
                 db.execute("CREATE INDEX sessions_owner ON sessions(owner, id)")
                 db.execute("CREATE INDEX sessions_expiry ON sessions(expires)")
                 db.execute("PRAGMA user_version=1")
-            elif version != 1:
+                version = 1
+            if version == 1:
+                db.execute("""CREATE TABLE session_turns (
+                    seq INTEGER PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    retry_key TEXT NOT NULL, digest TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('pending', 'committed', 'failed')),
+                    created REAL NOT NULL, input TEXT, output TEXT,
+                    UNIQUE(session_id, retry_key))""")
+                db.execute("""CREATE UNIQUE INDEX session_one_pending ON session_turns(session_id)
+                    WHERE state = 'pending'""")
+                db.execute("PRAGMA user_version=2")
+            elif version != 2:
                 raise sqlite3.DatabaseError("Unsupported session database version")
             db.execute("SELECT id, owner, title, metadata, created, updated, expires FROM sessions LIMIT 0")
 
@@ -46,8 +65,9 @@ class SessionStore:
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
-        db.execute("PRAGMA secure_delete=ON")
         try:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 yield db
         finally:
@@ -119,3 +139,83 @@ class SessionStore:
                 (self._owner(key), session_id, time.time()),
             )
             return result.rowcount == 1
+
+    def _require_session(self, db, key, session_id, now):
+        row = db.execute(
+            "SELECT id FROM sessions WHERE owner = ? AND id = ? AND expires > ?",
+            (self._owner(key), session_id, now),
+        ).fetchone()
+        if row is None:
+            raise SessionTurnError("session_not_found", 404)
+
+    def begin_turn(self, key, session_id, retry_key, body, reasoning):
+        """Serialize admissions without holding a database lock during inference."""
+        now = time.time()
+        encoded = json.dumps(body, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(json.dumps([encoded, reasoning]).encode()).hexdigest()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_session(db, key, session_id, now)
+            previous = db.execute(
+                "SELECT digest, state, output FROM session_turns WHERE session_id = ? AND retry_key = ?",
+                (session_id, retry_key),
+            ).fetchone()
+            if previous:
+                if previous["digest"] != digest:
+                    raise SessionTurnError("idempotency_key_conflict")
+                if previous["state"] == "committed":
+                    return None, json.loads(previous["output"])
+                raise SessionTurnError("turn_" + previous["state"])
+            if db.execute(
+                "SELECT 1 FROM session_turns WHERE session_id = ? AND state = 'pending'", (session_id,)
+            ).fetchone():
+                raise SessionTurnError("turn_pending")
+            count = db.execute("SELECT count(*) FROM session_turns WHERE session_id = ?", (session_id,)).fetchone()[0]
+            if count >= 100:
+                raise SessionTurnError("session_turn_limit", 429)
+            history = []
+            for row in db.execute(
+                """SELECT input, output FROM session_turns WHERE session_id = ? AND state = 'committed'
+                   ORDER BY seq""", (session_id,)
+            ):
+                history.extend(({"role": "user", "content": row["input"]},
+                                {"role": "assistant", "content": json.loads(row["output"])["content"]}))
+            seq = db.execute(
+                """INSERT INTO session_turns(session_id, retry_key, digest, state, created)
+                   VALUES (?, ?, ?, 'pending', ?) RETURNING seq""",
+                (session_id, retry_key, digest, now),
+            ).fetchone()[0]
+        return seq, history
+
+    def finish_turn(self, key, session_id, seq, *, content=None, output=None):
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_session(db, key, session_id, now)
+            result = db.execute(
+                """UPDATE session_turns SET state = ?, input = ?, output = ?
+                   WHERE session_id = ? AND seq = ? AND state = 'pending'""",
+                ("committed" if output is not None else "failed", content,
+                 json.dumps(output) if output is not None else None, session_id, seq),
+            )
+            if result.rowcount != 1:
+                raise SessionTurnError("turn_no_longer_pending")
+            db.execute("UPDATE sessions SET updated = ? WHERE id = ?", (now, session_id))
+
+    def turns(self, key, session_id, after, limit):
+        with self._connect() as db:
+            db.execute("BEGIN")
+            self._require_session(db, key, session_id, time.time())
+            rows = db.execute(
+                """SELECT seq, state, created, input, output FROM session_turns
+                   WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?""",
+                (session_id, after, limit + 1),
+            ).fetchall()
+        data = []
+        for row in rows[:limit]:
+            item = {"id": row["seq"], "state": row["state"], "created": row["created"]}
+            if row["state"] == "committed":
+                item["input"] = row["input"]
+                item["output"] = json.loads(row["output"])
+            data.append(item)
+        return {"data": data, "next_cursor": data[-1]["id"] if len(rows) > limit else None}

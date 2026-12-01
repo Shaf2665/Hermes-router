@@ -28,7 +28,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY *.py dashboard.html hermes-router ./
+COPY *.py dashboard.html sessions.html hermes-router ./
 COPY scripts ./scripts
 
 # Put `hr` (and the full name) on PATH.

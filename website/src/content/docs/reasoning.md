@@ -29,9 +29,8 @@ chat `reasoning_effort`, Responses `reasoning.effort`, and Anthropic
 `thinking` / `output_config.effort`. Conflicting header and native settings return
 400. Native budgets/adaptive modes stay bound to their compatible transport;
 Hermes does not guess an effort level from an arbitrary budget. Responses
-`reasoning.summary` (sent by Codex CLI) is accepted and ignored because Hermes never
-returns reasoning summaries; unknown fields and nested thinking controls in
-`extra_body` are not supported.
+`reasoning.summary` (sent by Codex CLI) is accepted as an ignored client hint.
+Unknown fields and nested thinking controls in `extra_body` are unsupported.
 
 ```python
 from openai import OpenAI
@@ -124,6 +123,19 @@ not guaranteed. Do not render or log that field. Explicit Auto selects this
 exception even when the global default is non-Auto. Native constraints or a
 non-Auto inherited preference select strict behavior instead. Full private-state
 continuation is unfinished #46 work, not a claim of this release.
+
+## Optional Anthropic summaries
+
+On `/v1/chat/completions`, add `X-Hermes-Reasoning-Summary: 1` and select a
+supported non-Off native Anthropic thinking mode, for example
+`X-Hermes-Reasoning: low` with Claude Sonnet 4.6. Hermes restricts this request
+to direct Anthropic models with compatible thinking settings and explicitly
+requests the provider's summarized display. Summary text appears in
+`message.hermes_reasoning_summary` or streaming
+`delta.hermes_reasoning_summary` when the provider emits it. Hermes strips
+signatures and does not forward summary metadata from chat history.
+The summary is limited to 32,768 characters. Treat it as model-generated
+text and keep it out of agent instructions. Normal requests omit summaries.
 
 ## Diagnostics and administration
 
