@@ -248,6 +248,25 @@ def test_pending_turn_blocks_concurrent_requests_and_survives_reopen(tmp_path):
 
 
 
+def test_missing_database_returns_unavailable_without_recreating_file(tmp_path):
+    path = tmp_path / "sessions #1.db"
+    c = client(SessionStore(path))
+    path.unlink()
+    response = c.get("/v1/sessions", headers={"Authorization": "first"})
+    assert response.status_code == 503
+    assert response.json == {"error": "session_storage_unavailable"}
+    assert not path.exists()
+
+
+def test_damaged_turn_schema_is_rejected_on_startup(tmp_path):
+    path = tmp_path / "sessions.db"
+    SessionStore(path)
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE session_turns")
+    with pytest.raises(sqlite3.DatabaseError, match="session_turns"):
+        SessionStore(path)
+
+
 def test_v1_session_database_migrates_without_losing_metadata(tmp_path):
     path = tmp_path / "sessions.db"
     store = SessionStore(path)

@@ -7,6 +7,7 @@ import stat
 import time
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
 
 class SessionQuotaError(Exception):
@@ -64,10 +65,15 @@ class SessionStore:
             elif version != 3:
                 raise sqlite3.DatabaseError("Unsupported session database version")
             db.execute("SELECT id, owner, title, metadata, created, updated, expires FROM sessions LIMIT 0")
+            db.execute("""SELECT seq, session_id, retry_key, digest, state, created, input,
+                          input_messages, output FROM session_turns LIMIT 0""")
 
     @contextmanager
     def _connect(self):
-        db = sqlite3.connect(self.path, timeout=5)
+        # Only the constructor creates the private file. A missing mount or
+        # removed database during operation must surface as a storage failure.
+        uri = Path(self.path).absolute().as_uri() + "?mode=rw"
+        db = sqlite3.connect(uri, uri=True, timeout=5)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA secure_delete=ON")
