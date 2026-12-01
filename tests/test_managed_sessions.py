@@ -330,3 +330,17 @@ def test_stream_commits_only_after_done(tmp_path, ending):
         assert transcript[0]["state"] == "pending"
         assert "output" not in transcript[0]
         assert replay.status_code == 409
+
+
+
+def test_turn_quota_preserves_committed_retry(tmp_path):
+    store = SessionStore(tmp_path / "sessions.db", max_turns=1)
+    headers = {"Authorization": "first", "Idempotency-Key": "original"}
+    c = client(store)
+    session_id = c.post("/v1/sessions", headers=headers, json={}).json["id"]
+    url = f"/v1/sessions/{session_id}/messages"
+    body = {"content": "hello", "max_tokens": 100}
+    first = c.post(url, headers=headers, json=body)
+    assert first.status_code == 200
+    assert c.post(url, headers={**headers, "Idempotency-Key": "second"}, json=body).status_code == 429
+    assert c.post(url, headers=headers, json=body).json == first.json

@@ -22,8 +22,11 @@ Keep secrets out of titles and metadata. Use HTTPS for connections off loopback.
 
 An unknown, expired, or other key's ID returns 404. An invalid key returns 401.
 Invalid input returns 400, a reached per-key quota returns 429, and a database
-failure returns 503. The preview allows up to 100 active sessions per key. They
-expire 30 days after creation and are pruned when a caller creates a session.
+failure returns 503. The default is 100 active sessions per key
+(`HR_SESSION_MAX_PER_KEY`, range 1–1000). Sessions expire
+`HR_SESSION_RETENTION_DAYS` after creation (default 30, range 1–365) and expired
+records are pruned when a caller creates a session. Changes to retention affect
+new sessions. Keep the database on a volume with adequate space.
 
 ## Send and resume a managed turn
 
@@ -41,7 +44,9 @@ Windowing leaves the stored transcript intact and always keeps the new message.
 `GET /v1/sessions/{id}/messages?limit=25&cursor=0` lists ordered turn records.
 Use the returned `next_cursor` for the next page. Committed records include
 user input and assistant output. Failed and pending records contain status and
-timing only. The API stores at most 100 turn records per session.
+timing only. The default limit is 100 turn records per session
+(`HR_SESSION_MAX_TURNS`, range 1–200). Quota and retention settings are read
+at startup.
 
 A matching retry returns the committed result without forwarding. Changing
 the body or reasoning preference under the same key returns a conflict.

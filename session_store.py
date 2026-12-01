@@ -21,10 +21,11 @@ class SessionTurnError(Exception):
 
 
 class SessionStore:
-    def __init__(self, path, *, ttl_seconds=30 * 86400, max_per_key=100):
+    def __init__(self, path, *, ttl_seconds=30 * 86400, max_per_key=100, max_turns=100):
         self.path = path
         self.ttl_seconds = ttl_seconds
         self.max_per_key = max_per_key
+        self.max_turns = max_turns
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -174,7 +175,7 @@ class SessionStore:
             ).fetchone():
                 raise SessionTurnError("turn_pending")
             count = db.execute("SELECT count(*) FROM session_turns WHERE session_id = ?", (session_id,)).fetchone()[0]
-            if count >= 100:
+            if count >= self.max_turns:
                 raise SessionTurnError("session_turn_limit", 429)
             history = []
             for row in db.execute(

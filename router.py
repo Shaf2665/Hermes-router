@@ -7081,11 +7081,22 @@ if _MANAGED_SESSIONS:
     from session_api import register_session_routes
     from session_store import SessionStore
 
+    def _session_setting(name, default, maximum):
+        raw = os.environ.get(name, str(default))
+        if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= maximum:
+            raise ValueError(f"{name} must be between 1 and {maximum}")
+        return int(raw)
+
     session_path = Path(os.environ.get("HR_SESSION_DB") or
                         Path(key_usage.path).with_name("sessions.db"))
     session_api = Blueprint("managed_sessions", __name__)
-    register_session_routes(session_api, SessionStore(session_path),
-                            _auth_check, _caller_token, _managed_session_completion)
+    store = SessionStore(
+        session_path,
+        ttl_seconds=_session_setting("HR_SESSION_RETENTION_DAYS", 30, 365) * 86400,
+        max_per_key=_session_setting("HR_SESSION_MAX_PER_KEY", 100, 1000),
+        max_turns=_session_setting("HR_SESSION_MAX_TURNS", 100, 200),
+    )
+    register_session_routes(session_api, store, _auth_check, _caller_token, _managed_session_completion)
     app.register_blueprint(session_api, url_prefix="/v1/sessions")
     _SESSIONS_HTML = Path(__file__).with_name("sessions.html").read_text(encoding="utf-8")
 
