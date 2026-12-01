@@ -42,10 +42,10 @@
    unique idempotency key scoped to the session. Persist an immutable request
    digest. Return committed results on matching retry, and surface uncertain
    work after a crash so retries cannot repeat an upstream request silently.
-3. The text-only preview reuses access, budget and confirmed-capacity checks.
-   Extend it to pair tool results by call ID and store portable tool messages.
-   Add streams after terminal commit, disconnect and crash cases are covered.
-4. The text preview supports rejection and explicit windowing. Add opt-in
+3. The preview reuses access, budget and confirmed-capacity checks, pairs tool
+   results by call ID, and streams only committed tool results as actionable
+   output. Extend provider and failure-mode coverage before release.
+4. The preview supports rejection and explicit windowing. Add opt-in
    summaries with metered cost and a checkpoint boundary, preserving protected
    instructions and whole tool-call/result groups.
 5. The application-key-owned dashboard supports list, inspect, rename, export

@@ -3229,7 +3229,8 @@ def _streaming_with_usage(gen, name: str, model: str | None = None):
     reasoning_info = getattr(_req_ctx, "reasoning", None)
     strict_reasoning = bool(reasoning_info and reasoning_info.get("strict"))
     if strict_reasoning:
-        gen = _strict_reasoning_stream(gen, deadline)
+        gen = _strict_reasoning_stream(gen, deadline,
+                                       require_done=getattr(g, "managed_session", False) if has_request_context() else False)
 
     def iterate():
         nonlocal usage, has_output, completed
@@ -3243,8 +3244,12 @@ def _streaming_with_usage(gen, name: str, model: str | None = None):
                 line, buf = buf.split("\n", 1)
                 if not line.startswith("data:"):
                     continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    completed = not stream_error
+                    continue
                 try:
-                    event = json.loads(line[5:].strip())
+                    event = json.loads(data)
                     if "error" in event:
                         stream_error = True
                     if isinstance(event.get("usage"), dict):
@@ -3281,11 +3286,11 @@ def _streaming_with_usage(gen, name: str, model: str | None = None):
     return _ManagedStream(iterate(), finalize)
 
 
-def _strict_reasoning_stream(source, deadline=None):
+def _strict_reasoning_stream(source, deadline=None, *, require_done=False):
     """Validate complete events before yielding; incomplete tails never pass raw."""
     output, finished = False, False
     try:
-        for event in responses_api._chunks(source):
+        for event in responses_api._chunks(source, require_done=require_done):
             if deadline is not None and time.monotonic() >= deadline:
                 raise requests.Timeout("Router request deadline exceeded")
             if not isinstance(event, dict) or event.get("error"):
@@ -4922,11 +4927,11 @@ def _context_candidates(config, payload=None):
         for model in _enabled_provider_models(provider):
             if has_request_context() and getattr(g, "claude_only", False) and not _claude_candidate(provider, model):
                 continue
-            if payload is None and has_request_context() and getattr(g, "strict_client_tools", False) and not _model_has_confirmed_tool_support(provider["name"], model):
+            if (payload is None or payload.get("tools")) and has_request_context() and getattr(g, "strict_client_tools", False) and not _model_has_confirmed_tool_support(provider["name"], model):
                 continue
             if models is not None and model not in models:
                 continue
-            if payload is None and not _model_supports_tools(provider["name"], model):
+            if (payload is None or payload.get("tools")) and not _model_supports_tools(provider["name"], model):
                 continue
             budget = context_policy.candidate_budget(
                 _context_limits(provider, model, config), config["context_window"], provider)
@@ -5009,15 +5014,18 @@ def _check_client_context(payload, *, managed=False, window=False):
         return jsonify({"error": {"code": "context_output_limit", "message": "Invalid client output budget"}}), 400
     input_bound = json_bytes(content)
     if window:
-        # The managed preview stores only complete user/assistant text pairs.
-        # Always keep the incoming user message and report every dropped pair.
+        # A user message and all subsequent assistant and tool messages form
+        # one interaction. Preserve the active interaction even on a tool turn.
         history = content["messages"]
-        start = 0
-        while start < len(history) - 1 and input_bound > model["max_input_tokens"]:
-            input_bound -= json_bytes(history[start]) + json_bytes(history[start + 1]) + 2
-            start += 2
+        start, dropped = 0, 0
+        for end, message in enumerate(history):
+            if end and message["role"] == "user" and input_bound > model["max_input_tokens"]:
+                preceding = history[start:end]
+                input_bound -= sum(json_bytes(item) + 1 for item in preceding)
+                dropped += sum(item["role"] == "assistant" for item in preceding)
+                start = end
         del history[:start]
-        g.managed_turns_dropped = start // 2
+        g.managed_turns_dropped = dropped
     if input_bound > model["max_input_tokens"]:
         return jsonify({"error": {"code": "context_input_limit", "message":
             "Conversation exceeds the current router input budget. Start a shorter conversation."}}), 400
@@ -7020,8 +7028,10 @@ def metrics():
     return Response("\n".join(out) + "\n", content_type="text/plain; version=0.0.4")
 
 
-def _managed_session_completion(token, messages, max_tokens, context):
-    payload = {"model": ROUTER_MODEL, "messages": messages, "max_tokens": max_tokens}
+def _managed_session_completion(token, messages, max_tokens, context, tools, streaming):
+    payload = {"model": ROUTER_MODEL, "messages": messages, "max_tokens": max_tokens, "stream": streaming}
+    if tools:
+        payload["tools"] = tools
     g.strict_client_tools = True
     g.managed_session = True
     try:
@@ -7031,28 +7041,40 @@ def _managed_session_completion(token, messages, max_tokens, context):
     context_error = _check_client_context(payload, managed=True, window=context == "window")
     if context_error:
         return None, context_error
+    declared = {tool["function"]["name"] for tool in tools}
+    retained_names = {call["function"]["name"] for message in messages
+                      for call in message.get("tool_calls", [])}
+    if not retained_names.issubset(declared):
+        return None, (jsonify(error="tool_definitions_required"), 400)
     gate = _admit_request(token, payload)
     if gate:
         return None, gate
 
     started = time.time()
-    result = _route_completion(payload, False, _cache_ns())
+    result = _route_completion(payload, streaming, _cache_ns())
     _record_request_tokens(token, payload, result)
     _log_completion(token, "managed_session", payload, result, time.time() - started)
+    if result[0] == "stream":
+        return {"source": result[1], "provider": _req_ctx.provider, "model": _req_ctx.model,
+                "omitted_turns": getattr(g, "managed_turns_dropped", 0)}, None
     if result[0] != "json":
         return None, (jsonify(error="session_inference_failed"), result[2])
     data = result[1]
     choices = data.get("choices")
     choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
-    message = choice.get("message") if isinstance(choice, dict) and choice.get("finish_reason") == "stop" else None
-    if not isinstance(message, dict) or message.get("tool_calls"):
+    finish = choice.get("finish_reason") if isinstance(choice, dict) else None
+    message = choice.get("message") if finish in ("stop", "tool_calls") else None
+    if not isinstance(message, dict) or (finish == "stop" and message.get("tool_calls")):
         return None, (jsonify(error="invalid_session_completion"), 502)
     usage = data.get("usage")
     counts = {field: usage[field] for field in ("prompt_tokens", "completion_tokens", "total_tokens")
               if isinstance(usage, dict) and type(usage.get(field)) is int and usage[field] >= 0}
-    return {"content": message.get("content"), "provider": _req_ctx.provider,
-            "model": _req_ctx.model, "usage": counts,
-            "omitted_turns": getattr(g, "managed_turns_dropped", 0)}, None
+    output = {"content": message.get("content"), "provider": _req_ctx.provider,
+              "model": _req_ctx.model, "usage": counts,
+              "omitted_turns": getattr(g, "managed_turns_dropped", 0)}
+    if finish == "tool_calls":
+        output["tool_calls"] = message.get("tool_calls")
+    return output, None
 
 
 if _MANAGED_SESSIONS:

@@ -223,7 +223,7 @@ def to_chat(body, default_model):
     return payload, custom
 
 
-def _chunks(source):
+def _chunks(source, *, require_done=False):
     """Read bounded SSE events, including split UTF-8, CRLF and multi-data lines."""
     pending, data = b"", []
     for chunk in source:
@@ -240,7 +240,7 @@ def _chunks(source):
                 if raw == b"[DONE]":
                     return
                 yield json.loads(raw)
-    if pending or data:
+    if pending or data or require_done:
         raise ValueError("Incomplete SSE event")
 
 

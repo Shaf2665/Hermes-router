@@ -120,10 +120,12 @@ function displayTurn(turn) {
   const body = document.createElement("p");
   label.textContent = "Turn " + turn.id + " · " + turn.state;
   if (turn.output) {
-    const {provider, model, content, usage, omitted_turns} = turn.output;
+    const {provider, model, content, usage, omitted_turns, tool_calls} = turn.output;
     body.textContent = [
-      "You", turn.input, "",
+      turn.tool_results ? "Tool results" : "You",
+      turn.tool_results ? JSON.stringify(turn.tool_results, null, 2) : turn.input, "",
       [provider, model].filter(Boolean).join(" · ") || "Assistant", content,
+      tool_calls ? JSON.stringify(tool_calls, null, 2) : "",
       usage?.total_tokens === undefined ? "" : usage.total_tokens + " tokens",
       omitted_turns ? omitted_turns + " earlier turns omitted from inference" : "",
     ].join("\n");

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -12,7 +13,7 @@ from session_api import register_session_routes
 from session_store import SessionQuotaError, SessionStore
 
 
-def client(store):
+def client(store, infer=None):
     app = Flask(__name__)
     api = Blueprint("managed_sessions", __name__)
 
@@ -20,8 +21,9 @@ def client(store):
         if request.headers.get("Authorization") not in {"first", "second"}:
             return "", 401
 
-    register_session_routes(api, store, authenticate, lambda: request.headers["Authorization"],
-                            lambda _key, history, _limit, _context: ({"content": history[-1]["content"]}, None))
+    if infer is None:
+        infer = lambda _key, history, _limit, _context, _tools, _stream: ({"content": history[-1]["content"]}, None)
+    register_session_routes(api, store, authenticate, lambda: request.headers["Authorization"], infer)
     app.register_blueprint(api, url_prefix="/v1/sessions")
     return app.test_client()
 
@@ -203,3 +205,97 @@ def test_v1_session_database_migrates_without_losing_metadata(tmp_path):
     reopened = SessionStore(path)
     assert reopened.get("app", item["id"]) == item
     assert reopened.turns("app", item["id"], 0, 10) == {"data": [], "next_cursor": None}
+
+
+
+def test_tool_turns_pair_results_once_and_restore_portable_history(tmp_path):
+    path = tmp_path / "sessions.db"
+    calls = [{"id": "weather-1", "type": "function",
+              "function": {"name": "weather", "arguments": '{"city":"Paris"}', "signature": "PRIVATE"}}]
+    tools = [{"type": "function", "name": "weather", "parameters": {"type": "object"}}]
+    received = []
+
+    def infer(_key, history, _limit, _context, incoming_tools, _stream):
+        assert incoming_tools[0]["function"]["name"] == "weather"
+        received.append(history)
+        if len(received) == 1:
+            return {"content": None, "tool_calls": calls}, None
+        return {"content": "Sunny"}, None
+
+    def send(c, url, retry, **body):
+        return c.post(url, headers={"Authorization": "first", "Idempotency-Key": retry},
+                      json={"max_tokens": 100, "tools": tools, **body})
+
+    headers = {"Authorization": "first"}
+    c = client(SessionStore(path), infer)
+    sid = c.post("/v1/sessions", headers=headers, json={}).json["id"]
+    url = f"/v1/sessions/{sid}/messages"
+    request = send(c, url, "1", content="What's the weather?")
+    assert request.status_code == 200
+    assert "PRIVATE" not in request.text
+    c = client(SessionStore(path), infer)
+    assert send(c, url, "bad", content="Skip the result").json == {"error": "tool_results_required"}
+    assert send(c, url, "bad", tool_results=[{"call_id": "wrong", "content": "no"}]).status_code == 409
+    results = [{"call_id": "weather-1", "content": "24C"}]
+    complete = send(c, url, "2", tool_results=results)
+    assert complete.status_code == 200
+    assert send(c, url, "2", tool_results=results).json == complete.json
+    assert send(c, url, "3", tool_results=results).json == {"error": "unexpected_tool_results"}
+    assert len(received) == 2
+    assert received[1] == [
+        {"role": "user", "content": "What's the weather?"},
+        {"role": "assistant", "content": None, "tool_calls": request.json["tool_calls"]},
+        {"role": "tool", "tool_call_id": "weather-1", "content": "24C"},
+    ]
+    assert c.get(url, headers=headers).json["data"][1]["tool_results"] == received[1][2:]
+
+
+def _stream_source(events):
+    return (("data: " + (event if isinstance(event, str) else json.dumps(event))
+             + "\n\n").encode() for event in events)
+
+
+@pytest.mark.parametrize("ending", ["complete", "eof", "disconnect"])
+def test_stream_commits_only_after_done(tmp_path, ending):
+    path = tmp_path / "sessions.db"
+    events = [
+        {"choices": [{"index": 0, "delta": {"content": "hello", "reasoning_content": "PRIVATE"}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    if ending != "eof":
+        events.append("[DONE]")
+    called = []
+
+    def infer(_key, _history, _limit, _context, _tools, streaming):
+        assert streaming
+        called.append(True)
+        return {"source": _stream_source(events), "model": "test", "provider": "stub",
+                "omitted_turns": 0}, None
+
+    headers = {"Authorization": "first", "Idempotency-Key": "stream"}
+    c = client(SessionStore(path), infer)
+    sid = c.post("/v1/sessions", headers=headers, json={}).json["id"]
+    url = f"/v1/sessions/{sid}/messages"
+    body = {"content": "hi", "max_tokens": 100, "stream": True}
+    response = c.post(url, headers=headers, json=body, buffered=ending != "disconnect")
+    assert response.status_code == 200
+    if ending == "disconnect":
+        assert b"session.delta" in next(iter(response.response))
+        response.close()
+    else:
+        assert "session.delta" in response.text
+        assert "PRIVATE" not in response.text
+    c = client(SessionStore(path), infer)
+    transcript = c.get(url, headers=headers).json["data"]
+    replay = c.post(url, headers=headers, json=body, buffered=True)
+    assert called == [True]
+    if ending == "complete":
+        assert "session.committed" in response.text
+        assert transcript[0]["output"]["content"] == "hello"
+        assert "session.committed" in replay.text and "session.delta" not in replay.text
+    else:
+        if ending == "eof":
+            assert "session.error" in response.text
+        assert transcript[0]["state"] == "pending"
+        assert "output" not in transcript[0]
+        assert replay.status_code == 409

@@ -34,8 +34,8 @@ routes it using the application's model scope, rate limits, and budget. The
 response includes the turn ID, assistant text, provider, model, and any reported
 token counts. The request must fit the confirmed context and output budgets of
 the eligible pool. By default, the router rejects oversized history before
-forwarding. Set `"context":"window"` to omit the oldest complete text pairs
-until the request fits. `omitted_turns` tells you how many pairs were omitted.
+forwarding. Set `"context":"window"` to omit the oldest complete interactions
+until the request fits. `omitted_turns` tells you how many turns were omitted.
 Windowing leaves the stored transcript intact and always keeps the new message.
 
 `GET /v1/sessions/{id}/messages?limit=25&cursor=0` lists ordered turn records.
@@ -56,6 +56,26 @@ The **Sessions** link in the router dashboard opens an application-key-owned
 view. Enter the owning key to list, inspect, rename, export, or delete a session.
 The browser holds the key only until you clear the view or leave the page.
 
-The preview handles non-streaming text and retains the whole committed
-transcript. Streaming, tool turns, and summarization are outside this preview. Continue supplying full history to existing
+### Tool turns and streams
+
+Declare client-executed function tools in the Responses tool format, for
+example `"tools":[{"type":"function","name":"weather","parameters":{"type":"object"}}]`.
+When the output contains `tool_calls`, the client may execute those calls.
+Use the next request to send `tool_results` instead of `content`, such as
+`[{"call_id":"call_1","content":"24C"}]`. Include exactly one result for
+each outstanding call and declare the functions used by retained tool history.
+Hermes never runs a tool. Compatible providers must have confirmed tool
+support. Existing budget admission may reject tool requests on keys with hard
+token or cost limits.
+
+Set `"stream":true` for server-sent events. A `session.delta` contains
+provisional assistant text. Only `session.committed` provides the result or
+client-executable tool calls. `session.error` signals an incomplete or
+uncertain operation. An interrupted stream leaves the turn pending, and a
+matching retry of a committed stream returns only the terminal event.
+Windowing always preserves the current user interaction and its complete
+tool call and result sequence.
+
+The preview retains the whole committed transcript. Automated summarization
+is outside this preview. Continue supplying full history to existing
 inference endpoints. SQLite storage is local to a single installation.

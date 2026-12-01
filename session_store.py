@@ -56,8 +56,11 @@ class SessionStore:
                     UNIQUE(session_id, retry_key))""")
                 db.execute("""CREATE UNIQUE INDEX session_one_pending ON session_turns(session_id)
                     WHERE state = 'pending'""")
-                db.execute("PRAGMA user_version=2")
-            elif version != 2:
+                version = 2
+            if version == 2:
+                db.execute("ALTER TABLE session_turns ADD COLUMN input_messages TEXT")
+                db.execute("PRAGMA user_version=3")
+            elif version != 3:
                 raise sqlite3.DatabaseError("Unsupported session database version")
             db.execute("SELECT id, owner, title, metadata, created, updated, expires FROM sessions LIMIT 0")
 
@@ -175,27 +178,46 @@ class SessionStore:
                 raise SessionTurnError("session_turn_limit", 429)
             history = []
             for row in db.execute(
-                """SELECT input, output FROM session_turns WHERE session_id = ? AND state = 'committed'
+                """SELECT input, input_messages, output FROM session_turns WHERE session_id = ? AND state = 'committed'
                    ORDER BY seq""", (session_id,)
             ):
-                history.extend(({"role": "user", "content": row["input"]},
-                                {"role": "assistant", "content": json.loads(row["output"])["content"]}))
+                inputs = (json.loads(row["input_messages"]) if row["input_messages"] is not None
+                          else [{"role": "user", "content": row["input"]}])
+                output = json.loads(row["output"])
+                assistant = {"role": "assistant", "content": output["content"]}
+                if output.get("tool_calls"):
+                    assistant["tool_calls"] = output["tool_calls"]
+                history.extend(inputs)
+                history.append(assistant)
+            pending_calls = history[-1].get("tool_calls", []) if history else []
+            expected_ids = [call["id"] for call in pending_calls]
+            provided = {result["tool_call_id"]: result for result in body.get("tool_results", [])}
+            if set(expected_ids) != provided.keys():
+                raise SessionTurnError("tool_results_required" if expected_ids else "unexpected_tool_results")
+            if pending_calls:
+                defined = {tool["function"]["name"] for tool in body.get("tools", [])}
+                if any(call["function"]["name"] not in defined for call in pending_calls):
+                    raise SessionTurnError("tool_definitions_required", 400)
+                next_messages = [provided[call_id] for call_id in expected_ids]
+            else:
+                next_messages = [{"role": "user", "content": body["content"]}]
             seq = db.execute(
                 """INSERT INTO session_turns(session_id, retry_key, digest, state, created)
                    VALUES (?, ?, ?, 'pending', ?) RETURNING seq""",
                 (session_id, retry_key, digest, now),
             ).fetchone()[0]
-        return seq, history
+        return seq, (history, next_messages)
 
-    def finish_turn(self, key, session_id, seq, *, content=None, output=None):
+    def finish_turn(self, key, session_id, seq, *, inputs=None, output=None):
         now = time.time()
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             self._require_session(db, key, session_id, now)
             result = db.execute(
-                """UPDATE session_turns SET state = ?, input = ?, output = ?
+                """UPDATE session_turns SET state = ?, input_messages = ?, output = ?
                    WHERE session_id = ? AND seq = ? AND state = 'pending'""",
-                ("committed" if output is not None else "failed", content,
+                ("committed" if output is not None else "failed",
+                 json.dumps(inputs) if inputs is not None else None,
                  json.dumps(output) if output is not None else None, session_id, seq),
             )
             if result.rowcount != 1:
@@ -207,7 +229,7 @@ class SessionStore:
             db.execute("BEGIN")
             self._require_session(db, key, session_id, time.time())
             rows = db.execute(
-                """SELECT seq, state, created, input, output FROM session_turns
+                """SELECT seq, state, created, input, input_messages, output FROM session_turns
                    WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?""",
                 (session_id, after, limit + 1),
             ).fetchall()
@@ -215,7 +237,14 @@ class SessionStore:
         for row in rows[:limit]:
             item = {"id": row["seq"], "state": row["state"], "created": row["created"]}
             if row["state"] == "committed":
-                item["input"] = row["input"]
+                if row["input_messages"] is None:
+                    item["input"] = row["input"]
+                else:
+                    inputs = json.loads(row["input_messages"])
+                    if len(inputs) == 1 and inputs[0]["role"] == "user":
+                        item["input"] = inputs[0]["content"]
+                    else:
+                        item["tool_results"] = inputs
                 item["output"] = json.loads(row["output"])
             data.append(item)
         return {"data": data, "next_cursor": data[-1]["id"] if len(rows) > limit else None}
