@@ -42,6 +42,7 @@ def test_lifecycle_only_changes_owned_marker(monkeypatch, tmp_path, capsys):
 
 def test_supervised_rate_limit_only_offers_manual_review(monkeypatch, capsys, tmp_path):
     called = []
+    monkeypatch.setattr(supervisor, "check_native_login", lambda env: None)
     monkeypatch.setattr(supervisor.hermes_bridge, "config_path", lambda: tmp_path / "bridge.json")
     assert supervisor.main(["enable"]) == 0
     monkeypatch.setenv(supervisor.hermes_bridge.KEY_ENV, "test-key")
@@ -64,3 +65,120 @@ def test_supervised_rate_limit_only_offers_manual_review(monkeypatch, capsys, tm
     assert "rate limit" in output
     assert called[0][-1] in output
     assert "private prompt details" not in output
+
+@pytest.mark.parametrize("url", ["http://localhost:8319", "http://127.0.0.1:8319/path",
+    "https://remote.example", "http://127.0.0.1.evil:8319", "http://user@127.0.0.1:8319",
+    "http://127.0.0.1:bogus", "http://127.0.0.1:0", "http://127.0.0.1:8319;cmd"])
+def test_external_services_never_start_local_process(url, tmp_path, monkeypatch):
+    monkeypatch.setattr(supervisor.local_router, "start_process", lambda *_: pytest.fail("unexpected launch"))
+    with pytest.raises(ValueError):
+        supervisor.local_router.ensure_local(url, tmp_path)
+
+
+def test_disabled_check_route_has_no_side_effects(tmp_path, monkeypatch):
+    monkeypatch.setattr(supervisor.hermes_bridge, "config_path", lambda: tmp_path / "bridge.json")
+    monkeypatch.setattr(supervisor, "check_route", lambda *_: pytest.fail("unexpected probe"))
+    assert supervisor.main(["check-route", "--start-local"]) == 2
+    assert not list(tmp_path.iterdir())
+
+
+def test_start_lock_and_interrupted_start_leave_shared_service_alone(tmp_path, monkeypatch):
+    manager = supervisor.local_router
+    with manager.startup_lock(tmp_path), pytest.raises(ValueError, match="progress"):
+        manager.ensure_local("http://127.0.0.1:8319", tmp_path)
+    monkeypatch.setattr(manager, "listening", lambda _: False)
+    def cancel(_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(manager, "start_process", cancel)
+    with pytest.raises(KeyboardInterrupt):
+        manager.ensure_local("http://127.0.0.1:8319", tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_invalid_health_never_receives_key_or_starts_another_process(tmp_path, monkeypatch):
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    import threading
+    headers = []
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            headers.append(self.headers.get("Authorization"))
+            self.send_response(302)
+            self.send_header("Location", "/other")
+            self.end_headers()
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        monkeypatch.setattr(supervisor.local_router, "start_process", lambda *_: pytest.fail("unexpected launch"))
+        with pytest.raises(ValueError, match="listener"):
+            supervisor.local_router.ensure_local(f"http://127.0.0.1:{server.server_port}", tmp_path)
+        thread.join(5)
+    assert headers == [None]
+
+
+def test_native_install_start_authenticated_reuse_and_uninstall(tmp_path, monkeypatch, capsys):
+    import http.client
+    import shutil
+    import socket
+    import subprocess
+    import sys
+
+    install = tmp_path / "Hermes tést"
+    install.mkdir()
+    for script in ("start.ps1", "hermes-router"):
+        shutil.copy(supervisor.local_router.INSTALL / script, install)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(install / "venv")], check=True)
+    (install / ".env").write_text("ADMIN_API_KEY=example-admin\nPROXY_API_KEYS=example-app\n")
+    shutil.copy(Path(__file__).parent / "fixtures" / "supervisor_router.py", install / "router.py")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    config = tmp_path / "bridge.json"
+    monkeypatch.setattr(supervisor.local_router, "INSTALL", install)
+    monkeypatch.setattr(supervisor.hermes_bridge, "config_path", lambda: config)
+    monkeypatch.setenv(supervisor.hermes_bridge.KEY_ENV, "example-app")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "example-native-secret")
+    supervisor.hermes_bridge.save_config(config, f"http://127.0.0.1:{port}", "hermes-router")
+    assert supervisor.main(["enable"]) == 0
+    try:
+        with (tmp_path / "fixture.log").open("wb") as log:
+            popen = subprocess.Popen
+            def capture_fixture(*args, **kwargs):
+                return popen(*args, **{**kwargs, "stdout": log, "stderr": log})
+            with monkeypatch.context() as m:
+                m.setattr(subprocess, "Popen", capture_fixture)
+                result = supervisor.main(["check-route", "--start-local"])
+        assert result == 3, (tmp_path / "fixture.log").read_text(errors="replace")
+        stream = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        stream.request("GET", "/stream")
+        response = stream.getresponse()
+        assert response.readline() == b"first\n"
+        assert supervisor.main(["check-route", "--start-local"]) == 3
+        assert supervisor.main(["uninstall"]) == 0
+        release = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        release.request("GET", "/release-stream")
+        release.getresponse().read()
+        release.close()
+        assert response.readline() == b"last\n"
+        stream.close()
+        assert supervisor.local_router.listening(port)
+        output = capsys.readouterr().out
+        assert "started" in output and "reused" in output and "Paid session launch is disabled" in output
+        assert "example-app" not in output and "example-native-secret" not in output
+    finally:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            conn.request("GET", "/stop-test")
+            conn.getresponse().read()
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+@pytest.mark.parametrize("method", ["api_key", "api_key_helper", "third_party", "none", "oauth_token", None])
+def test_only_verified_native_login_can_start(monkeypatch, method):
+    from types import SimpleNamespace
+    monkeypatch.setattr(supervisor.hermes_bridge, "executable_argv", lambda args: args)
+    monkeypatch.setattr(supervisor.subprocess, "run", lambda *a, **kw:
+                        SimpleNamespace(stdout=json.dumps({"authMethod": method}).encode(), returncode=0))
+    with pytest.raises(ValueError, match="native claude.ai"):
+        supervisor.check_native_login({})

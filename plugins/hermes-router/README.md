@@ -85,7 +85,7 @@ CI pins Codex CLI `0.167.0-alpha.4` and Claude Code `2.1.318`. Both pass streami
 
 The Codex test requires a host capable of running its sandbox. It skips inside restricted nested containers; each native test also skips if its CLI is not installed. Protocol regression tests still run there. Validate the exact client version and your provider's tool behavior before relying on session handoffs for work that changes files.
 
-Automatic switching is a later phase: detect documented quota events, capture an explicit session checkpoint, prevent overlapping agents, and demonstrate that interrupted edits/commands are not duplicated. No subscription-token import or unofficial quota bypass is part of this plugin.
+The optional [Claude Code supervisor](addons/claude-auto-bridge/README.md) offers native exact-session recovery and authenticated route checks, including on-demand local startup.
 
 ## Official references
 

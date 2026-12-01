@@ -124,3 +124,11 @@ def test_windows_batch_wrapper_never_receives_untrusted_arguments(tmp_path, monk
     script.unlink()
     with pytest.raises(ValueError, match="safely launch"):
         bridge.launch(["codex", "anything"], {})
+
+def test_current_windows_npm_claude_wrapper_uses_native_binary(tmp_path, monkeypatch):
+    package = tmp_path / "node_modules/@anthropic-ai/claude-code/bin"
+    package.mkdir(parents=True)
+    binary = package / "claude.exe"
+    binary.touch()
+    monkeypatch.setattr(bridge.shutil, "which", lambda _: str(tmp_path / "claude.cmd"))
+    assert bridge.executable_argv(["claude", "--help"]) == [str(binary), "--help"]

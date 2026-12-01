@@ -184,15 +184,20 @@ def child_environment(client, config, limits, key):
     return env, {"env": overrides}
 
 
-def launch(args, env, settings=None):
+def executable_argv(args):
     executable = shutil.which(args[0])
     if executable is None:
         raise ValueError(f"Install the official {args[0]} CLI first")
+    if Path(executable).resolve().parent == Path.cwd().resolve():
+        raise ValueError("Use a CLI installed outside the current working directory")
     prefix = [executable]
     if Path(executable).suffix.lower() in {".cmd", ".bat"}:
         # Windows can run batch wrappers through cmd.exe even with shell=False.
         # Invoke the known npm entry point through Node so URLs/model names
         # remain literal argv values instead of shell expressions.
+        native_claude = Path(executable).parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+        if args[0] == "claude" and native_claude.is_file():
+            return [str(native_claude), *args[1:]]
         entry = ("@openai/codex/bin/codex.js" if args[0] == "codex" else
                  "@anthropic-ai/claude-code/cli.js")
         script = Path(executable).parent / "node_modules" / entry
@@ -200,7 +205,11 @@ def launch(args, env, settings=None):
         if not script.is_file() or not node or Path(node).suffix.lower() in {".cmd", ".bat"}:
             raise ValueError("Cannot safely launch this Windows wrapper; install the official native CLI or npm package")
         prefix = [node, str(script)]
-    args = [*prefix, *args[1:]]
+    return [*prefix, *args[1:]]
+
+
+def launch(args, env, settings=None):
+    args = executable_argv(args)
     if settings is None:
         return subprocess.call(args, env=env)
     with tempfile.TemporaryDirectory(prefix="hermes-bridge-") as folder:
