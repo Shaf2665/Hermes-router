@@ -268,3 +268,37 @@ def test_disabled_model_is_not_probed(switches, monkeypatch):
     assert router._probe_tools(router.PROVIDERS[0], "fake", "large") is None
     assert not router._probe_reasoning(router.PROVIDERS[0], "fake", "large")
     post.assert_not_called()
+
+
+def test_access_key_model_scope_routes_only_to_allowed_models(switches, monkeypatch, tmp_path):
+    monkeypatch.setattr(router, "ENV_FILE_PATH", tmp_path / "router.env")
+    monkeypatch.setattr(router, "AUTH_FILE", tmp_path / "auth.json")
+    monkeypatch.setattr(router, "PROXY_API_KEYS", list(router.PROXY_API_KEYS))
+    monkeypatch.setenv("PROXY_API_KEYS", ",".join(router.PROXY_API_KEYS))
+    assert switches.get("/v1/config/providers", headers=ADMIN).json["scope_models"] == {
+        "large": ["alpha", "beta"], "small": ["alpha"]}
+    made = switches.post("/v1/config/proxy-keys", headers=ADMIN, json={"name": "large-only", "allowed_models": ["large"]})
+    assert made.status_code == 200 and made.json["allowed_models"] == ["large"]
+    key, tail = made.json["key"], made.json["key_tail"]
+    caller = {"Authorization": "Bearer " + key}
+    listed = switches.get("/v1/config/proxy-keys", headers=ADMIN).json["keys"]
+    assert next(k for k in listed if k["key_tail"] == tail)["allowed_models"] == ["large"]
+
+    attempts = []
+    def forward(provider, key, payload, stream, model):
+        attempts.append((provider["name"], model))
+        return Reply(provider["name"], model)
+    monkeypatch.setattr(router, "forward", forward)
+    toggle(switches)
+    toggle(switches, "beta")  # only alpha/small is left, which this key may not use
+    assert switches.post("/v1/chat/completions", headers=caller, json=PAYLOAD).status_code != 200
+    assert attempts == []
+    assert "alpha/small" in switches.post("/v1/chat/completions", headers=APP, json=PAYLOAD).get_data(as_text=True)
+    toggle(switches, "beta", enabled=True)
+    attempts.clear()
+    assert "beta/large" in switches.post("/v1/chat/completions", headers=caller, json=PAYLOAD).get_data(as_text=True)
+    assert attempts == [("beta", "large")]
+
+    assert switches.post("/v1/config/proxy-keys/" + tail, headers=ADMIN, json={"allowed_models": []}).status_code == 200
+    assert router.KEY_MODEL_SCOPE[key] is None
+    assert switches.post("/v1/config/proxy-keys", headers=ADMIN, json={"allowed_models": "large"}).status_code == 400

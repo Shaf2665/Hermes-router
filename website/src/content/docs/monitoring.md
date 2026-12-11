@@ -30,7 +30,7 @@ The following capabilities remain available within those pages:
 - **Provider Keys** — add a key for any provider, set the key-rotation mode, and see live
   per-key request counts and daily budget usage
 - **Access Keys** — mint new `PROXY_API_KEYS` for teammates/other apps, with optional rate/
-  budget limits, and revoke them — see
+  budget limits and provider or model scope, and revoke them — see
   [below](#application-keys-and-administrator-access)
 - **Models** — override a provider's model(s), and a capability table (rating, tool support,
   reasoning) for every configured model
@@ -144,6 +144,42 @@ Creation, revocation and policy updates take effect immediately for new requests
 stream may finish. Access metadata is persisted in `auth.json`. Administrator access remains
 separate even if there are no application keys. Limits and reservations survive restart in
 `usage.db`; provider-reported totals and conservative estimates are distinguishable.
+
+### Limit an application key to specific models
+
+Give each coding agent its own key that can only use the models you pick. For
+example, create a key named `qwen-coder` that only uses Qwen models:
+
+1. Open **Access Keys** and enter a name.
+2. Under **Models this key may use**, type `qwen` in the filter and check the
+   Qwen models. Each model shows the providers that serve it.
+3. Click **Create key** and copy the key. It is shown once.
+
+Point the agent at `http://YOUR_HOST:8319/v1` with that key and the usual model
+name (`hermes-router`). The router then picks only from the checked models:
+
+- A checked model ID is allowed on every provider that serves it. The router
+  fails over between those providers and rotates through all of their provider
+  keys, so several Qwen keys work behind one application key.
+- If none of the checked models is available, the request fails. It never
+  falls back to another model.
+- Leaving every model unchecked allows all models. Provider checkboxes still
+  apply, and a request must pass both.
+- Embedding requests follow the same list, so check an embedding model if the
+  agent needs one.
+
+Edit a key to change its models. Changes apply to new requests without a
+restart. A model ID that is no longer registered stays in the list until you
+uncheck it. The same setting is available through the administrator API:
+
+```bash
+curl -X POST http://localhost:8319/v1/config/proxy-keys \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name":"qwen-coder","allowed_models":["qwen/qwen3-coder:free"]}'
+```
+
+Send `{"allowed_models": []}` to `POST /v1/config/proxy-keys/<last 6 characters>`
+to remove the restriction.
 
 ## Terminal dashboard (`hr status`)
 
