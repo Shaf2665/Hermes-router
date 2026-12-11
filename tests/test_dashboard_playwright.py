@@ -526,3 +526,35 @@ def test_sessions_dashboard_uses_app_key_and_renders_transcripts_as_text(router_
     page.get_by_role("button", name="Clear", exact=True).click()
     expect(page.locator("#turns")).to_be_empty()
     expect(page.get_by_label("Application key")).to_be_empty()
+
+
+def test_access_key_model_scope_create_use_and_clear(router_server, page):
+    login(page, router_server)
+    page.get_by_role("button", name="Settings", exact=True).click()
+    page.locator("#settings-access > summary").click()
+    item = page.locator("#ak-model-scope .scope-item").filter(has_text="test-local")
+    expect(item).to_contain_text("local")
+    page.locator("#ak-model-filter").fill("no-such-model")
+    expect(item).to_be_hidden()
+    page.locator("#ak-model-filter").fill("TEST")
+    expect(item).to_be_visible()
+    page.locator("#ak-name").fill("local-only")
+    item.locator("input").check()
+    page.get_by_role("button", name="Create key", exact=True).click()
+    expect(page.locator("#new-key-panel")).to_be_visible()
+    key = page.locator("#new-key-value").input_value()
+    row = page.locator("#access-keys-tbody tr").filter(has_text=key[-6:])
+    expect(row).to_contain_text("Models: test-local")
+    assert page.locator("#ak-model-filter").input_value() == ""
+    assert not page.locator("#ak-model-scope input:checked").count()
+    listed = page.request.get(router_server + "/v1/config/proxy-keys", headers={"Authorization": "Bearer " + ADMIN_KEY}).json()
+    assert next(k for k in listed["keys"] if k["key_tail"] == key[-6:])["allowed_models"] == ["test-local"]
+    reply = page.request.post(router_server + "/v1/chat/completions", headers={"Authorization": "Bearer " + key},
+                              data={"model": "hermes-router", "messages": [{"role": "user", "content": "hi"}]})
+    assert reply.ok and reply.json()["choices"][0]["message"]["content"] == "OK"
+    row.get_by_role("button", name="Edit", exact=True).click()
+    scope = row.locator('[aria-label="Models this key may use"] input[value="test-local"]')
+    expect(scope).to_be_checked()
+    scope.uncheck()
+    row.get_by_role("button", name="Save", exact=True).click()
+    expect(row).to_contain_text("Models: all")

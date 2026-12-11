@@ -200,6 +200,8 @@ tr:hover td{background:rgba(108,140,255,.04)}
   border:1px solid var(--border);border-radius:6px;background:var(--surface2);cursor:pointer}
 .scope-item input{margin:0}
 .scope-item .cnt{color:var(--muted);font-size:10px;margin-left:auto}
+.scope-grid.models{max-height:180px;overflow:auto;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.scope-grid.models .scope-item{word-break:break-all}
 
 /* ── restart banner ── */
 #restart-banner{display:none;align-items:center;justify-content:space-between;gap:12px;
@@ -733,7 +735,7 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
       </details><details id="settings-access" class="advanced-panel" ontoggle="if(this.open) refresh()"><summary>Application access and budgets</summary><p class="page-intro">Named keys identify applications. Human accounts and SSO are not available.</p>
         <div class="panel">
           <div class="panel-header"><span class="panel-title">Create Access Key</span></div>
-          <div class="page-intro" style="padding:12px 14px 0">Create a named application key with optional provider scope and daily budgets. Changes apply immediately.</div>
+          <div class="page-intro" style="padding:12px 14px 0">Create a named application key with optional provider and model scope and daily budgets. Changes apply immediately.</div>
           <div class="config-grid narrow">
             <div class="config-form">
               <label>Name (optional)</label>
@@ -749,6 +751,10 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
               </div>
               <label style="margin-top:4px">Providers this key may use (none checked = all)</label>
               <div class="scope-grid" id="ak-provider-scope"></div>
+              <label for="ak-model-filter" style="margin-top:4px">Models this key may use (none checked = all)</label>
+              <input id="ak-model-filter" type="search" placeholder="Filter models, e.g. qwen" oninput="filterScopeItems(this.value,'ak-model-scope')">
+              <div class="scope-grid models" id="ak-model-scope"></div>
+              <div class="field-hint">A checked model is allowed on every provider that serves that model ID, and the router rotates across all of those providers' keys. Requests fail instead of using any other model.</div>
               <div class="row">
                 <button class="btn" onclick="runAction(this,()=>createAccessKey())">Create key</button>
               </div>
@@ -778,7 +784,7 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
               <thead><tr>
                 <th>Name</th><th>Key</th><th class="right">RPM</th><th class="right">Req/day</th>
                 <th class="right">Tokens/day</th><th class="right">Cost/day</th>
-                <th class="right">Used today</th><th>Providers</th><th>Status</th><th></th>
+                <th class="right">Used today</th><th>Access</th><th>Status</th><th></th>
               </tr></thead>
               <tbody id="access-keys-tbody"></tbody>
             </table>
@@ -2005,6 +2011,28 @@ function renderProviderScopePicker() {
     if (!grid)
         return;
     grid.innerHTML = renderScopeCheckboxes([]);
+    const models = document.getElementById('ak-model-scope');
+    if (models)
+        models.innerHTML = renderModelScopeCheckboxes([]);
+    filterScopeItems(document.getElementById('ak-model-filter')?.value || '', 'ak-model-scope');
+}
+// Registered model IDs plus any already-allowed ID that is no longer registered,
+// so editing a key never silently drops part of its scope.
+function renderModelScopeCheckboxes(selected) {
+    const served = (configProviders && configProviders.scope_models) || {};
+    const sel = new Set(selected || []);
+    const ids = [...new Set([...Object.keys(served), ...sel])].sort((a, b) => a.localeCompare(b));
+    if (!ids.length)
+        return '<div class="field-hint">No models are registered yet.</div>';
+    return ids.map(id => {
+        const via = served[id] ? served[id].join(', ') : 'not registered';
+        const checked = sel.has(id) ? ' checked' : '';
+        return `<label class="scope-item" title="${attr(id + ' via ' + via)}"><input type="checkbox" value="${attr(id)}"${checked}> ${esc(id)}<span class="cnt">${esc(via)}</span></label>`;
+    }).join('');
+}
+function filterScopeItems(text, gridId) {
+    const q = String(text || '').trim().toLowerCase();
+    document.querySelectorAll(`#${gridId} .scope-item`).forEach(el => el.hidden = !!q && !el.textContent.toLowerCase().includes(q));
 }
 function renderInstanceCopyKeyPicker() {
     const grid = document.getElementById('inst-copy-provider-keys');
@@ -2361,6 +2389,7 @@ function renderAccessKeys(force = false) {
         const lim = k.limits || {};
         const used = k.usage || {};
         const allowed = k.allowed_providers || [];
+        const allowedModels = k.allowed_models || [];
         const statusPill = k.pending_restart
             ? '<span class="pill pill-warn">pending restart</span>'
             : '<span class="pill pill-ok">active</span>';
@@ -2373,7 +2402,7 @@ function renderAccessKeys(force = false) {
         <td class="right"><input aria-label="Tokens per day" id="edit-tokday-${attr(tail)}" type="number" min="0" value="${attr(lim.tokens_per_day || '')}" placeholder="∞" style="width:75px;text-align:right;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);padding:4px 6px;font-size:11px"></td>
         <td class="right"><input aria-label="Cost per day" id="edit-costday-${attr(tail)}" type="number" min="0" step="0.01" value="${attr(lim.cost_per_day || '')}" placeholder="∞" style="width:65px;text-align:right;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);padding:4px 6px;font-size:11px"></td>
         <td class="right muted">${fmt.num(used.req_today)}</td>
-        <td><div class="scope-grid" id="edit-scope-${attr(tail)}" style="min-width:180px">${renderScopeCheckboxes(allowed)}</div></td>
+        <td><div class="scope-grid" id="edit-scope-${attr(tail)}" style="min-width:180px">${renderScopeCheckboxes(allowed)}</div><div class="scope-grid models" id="edit-models-${attr(tail)}" aria-label="Models this key may use" style="min-width:220px;margin-top:6px">${renderModelScopeCheckboxes(allowedModels)}</div></td>
         <td>${statusPill}</td>
         <td style="white-space:nowrap"><button class="btn" onclick="runAction(this,()=>saveEditAccessKey(${jsarg(tail)}))">Save</button> <button class="btn" onclick="cancelEditAccessKey()">Cancel</button></td>
       </tr>`;
@@ -2386,7 +2415,7 @@ function renderAccessKeys(force = false) {
       <td class="right">${lim.tokens_per_day ? fmt.tok(lim.tokens_per_day) : '∞'}</td>
       <td class="right">${lim.cost_per_day ? fmt.usd(lim.cost_per_day) : '∞'}</td>
       <td class="right muted">${fmt.num(used.req_today)}</td>
-      <td class="muted">${allowed.length ? esc(allowed.join(', ')) : 'all'}</td>
+      <td class="muted">Providers: ${allowed.length ? esc(allowed.join(', ')) : 'all'}<br>Models: ${allowedModels.length ? esc(allowedModels.join(', ')) : 'all'}</td>
       <td>${statusPill}</td>
       <td style="white-space:nowrap"><button class="btn" onclick="startEditAccessKey(${jsarg(tail)})">Edit</button> <button class="btn" onclick="runAction(this,()=>revokeAccessKey(${jsarg(tail)}))">Revoke</button></td>
     </tr>`;
@@ -2406,6 +2435,7 @@ function cancelEditAccessKey() { editingKeyTail = null; renderAccessKeys(); }
 async function saveEditAccessKey(tail) {
     const scopeEl = document.getElementById(`edit-scope-${tail}`);
     const allowedProviders = scopeEl ? [...scopeEl.querySelectorAll('input:checked')].map(el => el.value) : [];
+    const modelsEl = document.getElementById(`edit-models-${tail}`);
     const body = {
         name: document.getElementById(`edit-name-${tail}`).value,
         rpm: document.getElementById(`edit-rpm-${tail}`).value,
@@ -2413,6 +2443,7 @@ async function saveEditAccessKey(tail) {
         tokens_per_day: document.getElementById(`edit-tokday-${tail}`).value,
         cost_per_day: document.getElementById(`edit-costday-${tail}`).value,
         allowed_providers: allowedProviders,
+        ...(modelsEl ? { allowed_models: [...modelsEl.querySelectorAll('input:checked')].map(el => el.value) } : {}),
     };
     try {
         const r = await adminFetch('/v1/config/proxy-keys/' + encodeURIComponent(tail), {
@@ -2460,6 +2491,7 @@ async function createAccessKey() {
         tokens_per_day: document.getElementById('ak-tokday').value,
         cost_per_day: document.getElementById('ak-costday').value,
         allowed_providers: checked,
+        allowed_models: [...document.querySelectorAll('#ak-model-scope input:checked')].map(el => el.value),
     };
     try {
         const r = await adminFetch('/v1/config/proxy-keys', {
@@ -2473,7 +2505,9 @@ async function createAccessKey() {
             return;
         }
         ['ak-name', 'ak-rpm', 'ak-reqday', 'ak-tokday', 'ak-costday'].forEach(id => document.getElementById(id).value = '');
-        document.querySelectorAll('#ak-provider-scope input:checked').forEach(el => el.checked = false);
+        document.querySelectorAll('#ak-provider-scope input:checked, #ak-model-scope input:checked').forEach(el => el.checked = false);
+        document.getElementById('ak-model-filter').value = '';
+        filterScopeItems('', 'ak-model-scope');
         setMsg('ak-create-msg', 'Key created.', true);
         document.getElementById('new-key-value').value = d.key;
         document.getElementById('new-key-panel').style.display = 'block';

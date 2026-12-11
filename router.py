@@ -6286,6 +6286,14 @@ def _editable_provider_presets():
             for name, c in entries.items()}
 
 
+def _scope_models() -> dict:
+    out: dict = {}
+    for p in PROVIDERS:
+        for m in [*_provider_models(p), *([p["embed_model"]] if p.get("embed_model") else [])]:
+            out.setdefault(m, []).append(p["name"])
+    return {m: sorted(set(names)) for m, names in sorted(out.items())}
+
+
 @app.route("/v1/config/providers")
 def config_providers():
     """List of providers the dashboard can build add-key / set-model forms for,
@@ -6310,6 +6318,9 @@ def config_providers():
         # informational context for the Access Keys page's provider picker, not
         # an enforced quota split (see monitoring docs on provider scoping).
         "key_counts": {p["name"]: len(p.get("keys", [])) for p in PROVIDERS},
+        # Model IDs an access key can be limited to (allowed_models matches the ID
+        # on every provider that serves it), with the providers serving each.
+        "scope_models": _scope_models(),
         "copyable_provider_keys": _provider_key_counts_for_instance_copy(),
     })
 
