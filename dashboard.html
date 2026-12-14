@@ -318,7 +318,16 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
 @media(max-width:1100px){main{padding:24px}.overview-grid,.overview-analytics{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){.app-shell,.app-shell.compact{flex-direction:column}.sidebar,.app-shell.compact .sidebar{width:100%;height:auto;position:static;padding:9px 12px;display:block;overflow:visible}.sidebar-brand,.sidebar-bottom,.app-shell.compact .sidebar-brand,.nav-group-label{display:none}.sidebar-nav{display:flex;justify-content:flex-start;gap:5px;overflow-x:auto;padding:2px 2px 5px;scrollbar-width:thin}.nav-item,.app-shell.compact .nav-item{width:auto;flex:none;gap:6px;padding:9px 10px;font-size:12px;min-height:40px}.app-shell.compact .nav-label{display:inline}.nav-icon{width:15px;height:15px}.nav-dot{display:none!important}header{padding:12px 16px;min-height:0}#last-update{display:none}main{padding:20px 14px 32px}.page-heading h2{font-size:25px}.stat-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat-card{padding:14px}.stat-card .value{font-size:23px}.stat-card .sub{font-size:11px}.hero,.setup-card{padding:18px}.quick-grid{grid-template-columns:minmax(0,1fr)}.panel-header{padding:14px 16px}.panel-body.pad,.config-grid,.provider-grid,.addon-grid,.instance-form,.analytics-list{padding:14px}.workspace-search{width:100%}.config-form .row>*{flex-basis:auto}.header-right{gap:6px}.header-right .btn{padding-inline:8px}.connect-steps{padding:20px 16px 20px 34px}}
 @media(prefers-reduced-motion:reduce){.page.active{animation:none}}
-</style>
+
+/* The server inserts this link only when managed sessions are enabled. */
+.sidebar-nav a.nav-item{text-decoration:none}
+.sidebar-nav a.nav-item::before{content:"";width:16px;height:13px;border:1.5px solid currentColor;border-radius:3px;flex:none;box-shadow:inset 0 -4px 0 -2px currentColor}
+.app-shell.compact .sidebar-nav a.nav-item{font-size:0;gap:0}
+.app-shell.compact .sidebar-nav a.nav-item::before{width:18px;height:15px}
+.sidebar,.app-main,main,.page,.panel,.panel-body,.stat-row,.overview-grid,.overview-analytics{min-width:0}
+.sidebar-nav{min-width:0}
+@media(max-width:760px){.app-shell.compact .sidebar-nav a.nav-item{font-size:12px;gap:6px}.app-shell.compact .sidebar-nav a.nav-item::before{width:15px;height:12px}}
+.integration-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}.integration-grid>div{padding:14px;border:1px solid var(--border);border-radius:8px;min-width:0}.integration-grid p{margin:6px 0 10px;font-size:13px}.integration-grid a{font-size:13px;font-weight:550}.page [id]{scroll-margin-top:84px}</style>
 </head>
 <body>
 
@@ -337,12 +346,13 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
   <aside class="sidebar">
     <div class="sidebar-brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v16M19 4v16M5 12h14M12 5l3 3-3 3M12 13l-3 3 3 3"/></svg></span><span class="brand-copy">Hermes Router<small>AI gateway</small></span></div>
     <nav class="sidebar-nav" id="sidebar-nav" aria-label="Main navigation">
-<!-- managed-sessions-link -->
 <span class="nav-group-label">Workspace</span>
 <button class="nav-item active" data-page="overview" onclick="showPage('overview')" aria-label="Home" title="Home"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span class="nav-label">Home</span></button>
 <button class="nav-item" data-page="providers" onclick="showPage('providers')" aria-label="Providers" title="Providers"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg><span class="nav-label">Providers</span> <span class="nav-dot" id="nav-dot-providers"></span></button>
 <button class="nav-item" data-page="connect" onclick="showPage('connect')" aria-label="Connect" title="Connect"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v5M18 3v5M9 8h12v3a6 6 0 0 1-6 6h-3v4M9 8v3a6 6 0 0 0 3 5"/></svg><span class="nav-label">Connect</span></button>
 <button class="nav-item" data-page="logs" onclick="showPage('logs')" aria-label="Activity" title="Activity"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="nav-label">Activity</span></button>
+<!-- managed-sessions-link -->
+<span class="nav-group-label">Management</span>
 <button class="nav-item" data-page="settings" onclick="showPage('settings')" aria-label="Settings" title="Settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span class="nav-label">Settings</span></button></nav>
     <div class="sidebar-bottom"><button class="btn" id="sidebar-toggle" type="button" aria-label="Collapse sidebar" aria-expanded="true" onclick="toggleWorkspaceSidebar()"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4zM9 4v16M15 9l-3 3 3 3"/></svg><span class="collapse-copy">Collapse sidebar</span></button></div>
   </aside>
@@ -369,7 +379,7 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
 
       <!-- ── Overview ─────────────────────────────────────────────────────── -->
       <section class="page active" id="page-overview">
-        <div class="page-heading"><div><h2>Overview</h2><p>Monitor your AI infrastructure and provider usage.</p></div><button class="btn primary" onclick="showPage('providers')">+ Add provider</button></div>
+        <div class="page-heading"><div><h2>Overview</h2><p>Monitor your AI infrastructure and provider usage.</p></div><button class="btn primary" onclick="showPage('providers');jumpWorkspaceSetting('cfg-key-provider')">+ Add provider</button></div>
         <div class="panel" id="overview-metrics">
           <div class="panel-header"><span class="panel-title">Usage summary</span><span class="muted">Since restart</span></div>
           <div class="panel-body pad">
@@ -550,7 +560,7 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
         </div>
       </details></section>
 <section class="page" id="page-connect">
-<div class="page-heading"><h2>Connect your tool</h2><p>Check a real request, then use the same application key in your client.</p></div>
+<div class="page-heading"><div><h2>Connect your tool</h2><p>Check a real request, then use the same application key in your client.</p></div></div><section class="panel"><div class="panel-header"><span class="panel-title">Client integrations</span></div><div class="panel-body pad integration-grid"><div><strong>VS Code</strong><p class="muted">Copilot Chat and router monitoring.</p><a href="https://github.com/Shaf2665/Hermes-router/blob/main/documentation/vscode-extension.md" target="_blank" rel="noopener noreferrer">Setup guide</a></div><div><strong>Codex CLI / Claude Code</strong><p class="muted">Local coding-session continuation (preview).</p><a href="https://github.com/Shaf2665/Hermes-router/tree/main/plugins/hermes-router" target="_blank" rel="noopener noreferrer">Bridge guide</a></div><div><strong>OpenCode</strong><p class="muted">Custom OpenAI-compatible provider; verify tools and context limits.</p><a href="https://opencode.ai/docs/providers/#custom" target="_blank" rel="noopener noreferrer">Provider configuration</a></div></div></section>
 <ol class="connect-steps"><li><strong>Connect a provider</strong><p>Add its credential in Providers, apply any required restart, then return here.</p><button class="btn" onclick="showPage('providers')">Open Providers</button></li>
 <li class="config-form"><strong>Create an application key</strong><p>This key can send requests. Keep your administrator credential for managing Hermes.</p><label for="connect-name">Application name</label><input id="connect-name" value="My first client"><button class="btn primary" id="connect-create" onclick="createConnectKey()">Create application key</button><div id="connect-key-panel" hidden><label for="connect-key">Copy this key now; it is shown once</label><div class="row"><input id="connect-key" readonly type="password" autocomplete="off"><button class="btn" onclick="copyConnectKey()">Copy application key</button><button class="btn" onclick="dismissConnectKey()">Forget key on this page</button></div></div><div id="connect-create-msg" class="config-msg" role="status"></div></li>
 <li><strong>Check the connection</strong><p>Sends “Reply with OK” through your configured provider using this application key. A small upstream charge may apply.</p><button class="btn primary" id="connect-test" onclick="testConnection()" disabled>Send test request</button><div id="connect-test-msg" class="config-msg" role="status"></div></li>
