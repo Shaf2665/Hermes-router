@@ -5,20 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hermes Router Sessions</title>
 <style nonce="__SESSION_NONCE__">
-:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
-body { max-width: 68rem; margin: 3rem auto; padding: 0 1rem; }
-fieldset { border: 1px solid GrayText; padding: 1rem; }
-label { display: block; }
-button, input, select { font: inherit; margin: .25rem 0; padding: .35rem .5rem; }
-input, select { max-width: 100%; }
-article { border-top: 1px solid GrayText; padding: 1rem 0; overflow-wrap: anywhere; }
-article p { white-space: pre-wrap; }
-#status { min-height: 1.5em; }
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{color-scheme:light;--bg:#f7f8fa;--surface:#fff;--surface2:#f1f3f5;--border:#dce0e5;--text:#20242b;--muted:#59636f;--accent:#24675d;--primary:#20242b;--on-primary:#fff;--danger:#b43d40;font:14px/1.55 Inter,"Segoe UI",system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101112;--surface:#181a1c;--surface2:#222528;--border:#303438;--text:#eceef0;--muted:#a2a8b0;--accent:#8cc7b9;--primary:#eceef0;--on-primary:#181a1c;--danger:#f19a9a}}
+body{background:var(--bg);color:var(--text);max-width:70rem;margin:0 auto;padding:32px 24px 60px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:30px;letter-spacing:-.8px;margin:18px 0 4px}h2{font-size:19px;letter-spacing:-.3px;margin:28px 0 10px}
+.intro{color:var(--muted);margin:0 0 24px}
+form,#sessions,#details{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin:16px 0;min-width:0}
+#sessions{padding:20px}#sessions form,#details{border:0;padding:0;margin:0 0 20px}
+label{display:block;font-weight:550;margin:10px 0 5px}
+button,input,select,textarea{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:7px;margin:4px 4px 4px 0;padding:9px 12px;max-width:100%}
+button{cursor:pointer;font-weight:550;min-height:38px}button:hover{background:var(--surface2)}button:disabled{opacity:.5;cursor:wait}form button:not([type="button"]){background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+input,select{min-width:0}input[type="password"],input[type="search"],#title{width:min(100%,400px)}textarea{display:block;width:100%;min-height:120px;resize:vertical}#select{width:100%;margin-bottom:16px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}#delete{color:var(--danger)}#status{min-height:1.5em;color:var(--muted);overflow-wrap:anywhere}#metadata{color:var(--muted);overflow-wrap:anywhere}
+article{background:var(--surface2);border:1px solid var(--border);border-radius:9px;padding:14px 16px;margin:10px 0;overflow-wrap:anywhere}article p{white-space:pre-wrap;margin-bottom:0}article strong{font-size:12px;color:var(--muted)}
+@media(max-width:600px){body{padding:20px 14px 40px}form,#sessions{padding:16px}input[type="password"],input[type="search"],#title{width:100%}select{width:100%}}
 </style>
 </head>
 <body>
 <a href="/dashboard">Hermes Router dashboard</a>
 <h1>Sessions</h1>
+<p class="intro">Review and continue saved conversations using their owning application key.</p>
 <form id="connect" autocomplete="off">
   <label for="key">Application key</label>
   <input id="key" type="password" required>
