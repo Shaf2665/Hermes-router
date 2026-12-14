@@ -288,6 +288,36 @@ tr:hover td{background:rgba(108,140,255,.04)}
 body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inherit}button:disabled{opacity:.55;cursor:wait}:focus-visible{outline:3px solid var(--accent)!important;outline-offset:3px}main{padding:32px;max-width:1280px}.sidebar{width:192px}.sidebar-brand{font-size:19px}.nav-item{font-size:16px;padding:12px}.btn{font-size:14px;padding:8px 12px;min-height:40px}.primary{background:var(--accent)!important;color:var(--surface)!important}.panel-title,.setup-card h3{font-size:16px;letter-spacing:0;text-transform:none}.hero{padding:24px;border-top:4px solid var(--accent)}.hero h2{font-size:28px}.hero-copy{font-size:16px}.quick-label,.stat-card .label{font-size:13px;text-transform:none;letter-spacing:0}.quick-sub,.stat-card .sub,.field-hint,.page-intro,.provider-model{font-size:14px}.config-form input,.config-form select,.config-form textarea{font-size:16px;padding:10px;max-width:100%}.config-form label{font-size:14px;text-transform:none;letter-spacing:0}.config-msg{font-size:14px;min-height:24px}.config-msg:empty,#panel-errors:empty{display:none}.panel-body{overflow-x:auto}.page-heading h2{font-size:28px}.page-heading p{color:var(--muted)}.request-path{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin:24px 0;color:var(--muted)}.request-path strong{color:var(--accent);padding:8px 16px;border:1px solid var(--accent);border-radius:6px}.connect-steps{display:grid;gap:28px;padding:24px 24px 24px 48px;background:var(--surface);border:1px solid var(--border);border-radius:10px}.connect-steps li{padding-left:8px}.connect-steps p{max-width:72ch;margin:8px 0 12px}.connect-steps .config-form{display:list-item}.connect-steps .btn{margin-top:8px}.connect-steps select{font:inherit;padding:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px}pre{padding:16px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:'Cascadia Code',Consolas,monospace;font-size:14px;margin-top:12px}code,.mono{font-family:'Cascadia Code',Consolas,monospace}.advanced-panel>summary{padding:16px;cursor:pointer;font-size:16px;font-weight:600}.advanced-panel[open]>summary{border-bottom:1px solid var(--border);margin-bottom:16px}.gate-box{max-width:460px;width:calc(100% - 32px);min-width:0;text-align:left}.gate-box h2{font-size:26px}.gate-box p{font-size:15px}.gate-box label{display:block;margin-bottom:8px}.gate-box input{font-size:16px}#panel-errors{color:var(--red);border-left:3px solid var(--red);padding:12px;background:var(--surface)}.header-right{flex-wrap:wrap}header{gap:12px}#last-update{font-size:12px}.setup-step{flex-wrap:wrap}.hero-top{flex-wrap:wrap}a{color:var(--accent)}
 @media(max-width:760px){.sidebar{width:100%}main{padding:16px}.sidebar-nav{width:100%;padding:0;gap:0;justify-content:space-between}.nav-item{font-size:14px;padding:10px 7px;width:auto}.sidebar{padding:8px}.overview-grid,.config-grid,.instance-grid,.instance-form{grid-template-columns:1fr!important}.hero{padding:18px}.hero h2{font-size:24px}header{position:static;flex-wrap:wrap;padding:16px}.header-right{gap:8px}.quick-grid{grid-template-columns:1fr}.connect-steps{padding:20px 16px 20px 36px}.panel-header{flex-wrap:wrap;gap:10px}.config-form .row{flex-wrap:wrap}.row>*{min-width:0}.provider-grid{grid-template-columns:1fr}.gate-box{padding:24px}.setup-step strong{font-size:14px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+
+/* Hermes workspace design system — no external assets or frontend runtime. */
+:root{color-scheme:light;--bg:#f7f8fa;--surface:#fff;--surface2:#f1f3f5;--border:#dce0e5;--text:#20242b;--muted:#59636f;--accent:#24675d;--green:#23764b;--yellow:#8b590b;--red:#b43d40;--orange:#a44c16;--purple:#764c9c;--primary:#20242b;--on-primary:#fff;--shadow:0 1px 2px rgba(20,30,40,.05);--font:Inter,"Segoe UI",system-ui,sans-serif}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#101112;--surface:#181a1c;--surface2:#222528;--border:#303438;--text:#eceef0;--muted:#a2a8b0;--accent:#8cc7b9;--green:#83cba2;--yellow:#e2bb75;--red:#f19a9a;--orange:#e4aa80;--purple:#c5a5e9;--primary:#eceef0;--on-primary:#181a1c;--shadow:none}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#101112;--surface:#181a1c;--surface2:#222528;--border:#303438;--text:#eceef0;--muted:#a2a8b0;--accent:#8cc7b9;--green:#83cba2;--yellow:#e2bb75;--red:#f19a9a;--orange:#e4aa80;--purple:#c5a5e9;--primary:#eceef0;--on-primary:#181a1c;--shadow:none}}
+body{font-size:14px;line-height:1.55}.sidebar{width:236px;padding:22px 12px 16px;background:var(--surface);gap:12px}
+.sidebar-brand{display:flex;gap:10px;align-items:center;padding:0 8px 18px;margin:0;border-bottom:1px solid var(--border);font-size:17px;font-weight:650;letter-spacing:-.4px;color:var(--text)}
+.sidebar-brand span{color:inherit}.brand-mark{width:32px;height:32px;flex:none;border-radius:9px;background:var(--primary);color:var(--on-primary)!important;display:grid;place-items:center}.brand-mark svg{width:20px;height:20px}.brand-copy{min-width:0;white-space:nowrap}.brand-copy small{display:block;color:var(--muted);font-size:10px;font-weight:500;letter-spacing:1.15px;text-transform:uppercase}
+.sidebar-nav{padding:0;gap:4px}.nav-group-label{padding:8px 10px 4px;color:var(--muted);font-size:10px;font-weight:650;letter-spacing:1px;text-transform:uppercase}
+.nav-item{justify-content:flex-start;gap:10px;padding:10px 12px;min-height:42px;border-radius:8px;font-size:14px;color:var(--muted);white-space:nowrap}.nav-item.active{color:var(--text);background:var(--surface2);font-weight:650}.nav-item .nav-dot{margin-left:auto}.nav-icon{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.sidebar-bottom{margin-top:auto;border-top:1px solid var(--border);padding:12px 4px 0;display:flex}.sidebar-bottom .btn{width:100%;justify-content:center;display:flex;align-items:center;gap:8px}
+.app-shell.compact .sidebar{width:70px;padding-inline:8px}.app-shell.compact .brand-copy,.app-shell.compact .nav-label,.app-shell.compact .nav-group-label,.app-shell.compact .collapse-copy,.app-shell.compact .nav-dot{display:none}.app-shell.compact .sidebar-brand,.app-shell.compact .nav-item{justify-content:center;padding-inline:0}.app-shell.compact .sidebar-brand{padding-bottom:18px}
+header{min-height:62px;padding:12px 28px;background:var(--surface);box-shadow:none}header h1{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:550;color:var(--muted);letter-spacing:0}header h1 span{color:var(--text);font-weight:650}.header-right{gap:10px}.badge{border:none;background:var(--surface2);font-size:12px;padding:5px 10px;color:var(--text)}
+.badge .dot,.dot-ok,.dot-warn,.dot-err,.step-dot,.nav-dot,.mode-dot{box-shadow:none!important}
+main{padding:30px 32px 48px;max-width:1440px;gap:24px}.page.active{gap:24px;animation:workspace-in .16s ease-out}@keyframes workspace-in{from{opacity:.75;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+.page-heading{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap}.page-heading h2{font-size:28px;letter-spacing:-.8px;font-weight:650;line-height:1.25}.page-heading p{margin-top:5px;font-size:14px}
+.btn{min-height:36px;font-size:13px;font-weight:550;padding:7px 12px;border-radius:7px;background:var(--surface);border-color:var(--border);color:var(--text);transition:background .15s,border-color .15s,color .15s}.btn:hover{background:var(--surface2);border-color:var(--muted);color:var(--text)}.btn.primary,.primary{background:var(--primary)!important;color:var(--on-primary)!important;border-color:var(--primary)!important}.btn.primary:hover{opacity:.88}
+.panel,.hero,.setup-card,.stat-card,.connect-steps{border-radius:12px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow)}.panel-header{padding:16px 20px;background:transparent;gap:12px}.panel-title,.setup-card h3{font-size:14px;font-weight:650;color:var(--text);letter-spacing:0}.panel-body.pad,.config-grid,.provider-grid,.instance-form,.addon-grid{padding:20px}
+.overview-grid{gap:16px;grid-template-columns:minmax(0,1.3fr) minmax(0,.7fr)}.hero{padding:22px;border-top:1px solid var(--border)}.hero h2{font-size:21px;letter-spacing:-.4px}.hero-copy,.page-intro,.quick-sub,.field-hint,.provider-model{font-size:13px;color:var(--muted)}.hero-state{font-size:12px;font-weight:600}.request-path{margin:18px 0;gap:10px;font-size:13px}.request-path strong{background:var(--surface2);border:1px solid var(--border);padding:5px 12px;color:var(--text)}
+.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.quick-card{border:none;border-radius:8px;padding:12px;background:var(--surface2);min-width:0}.quick-card:first-child{grid-column:1/-1}.quick-value{font-size:14px;overflow-wrap:anywhere}.quick-label,.quick-sub{font-size:12px;color:var(--muted)}.setup-card{padding:22px}.setup-list{gap:14px}.setup-step{font-size:13px}
+#overview-metrics{border:0;box-shadow:none;background:transparent}#overview-metrics .panel-header{padding:0 0 12px;border:0}#overview-metrics .panel-body{padding:0}.stat-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.stat-card{padding:18px}.stat-card .label{font-size:12px;color:var(--muted)}.stat-card .value{font-size:27px;letter-spacing:-.7px;font-weight:650;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.stat-card .sub{font-size:12px}
+.overview-analytics{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.7fr);gap:16px}.analytics-list{display:grid;gap:15px;padding:20px;min-height:114px}.analytics-row{display:grid;gap:6px;min-width:0}.analytics-caption{display:flex;justify-content:space-between;gap:12px;align-items:center;font-size:13px}.analytics-caption span:first-child{overflow-wrap:anywhere;min-width:0}.analytics-caption span:last-child{flex:none;font-variant-numeric:tabular-nums;color:var(--muted)}.analytics-track{height:7px;background:var(--surface2);border-radius:4px;overflow:hidden}.analytics-fill{height:100%;background:var(--accent);border-radius:4px}.health-item{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;font-size:13px}.health-item strong{overflow-wrap:anywhere;min-width:0;font-weight:550}.health-item .pill{flex:none}
+.provider-grid{gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}.provider-card{padding:18px;border-radius:10px;background:var(--surface);min-width:0}.provider-head{gap:12px}.provider-name{font-size:15px;overflow-wrap:anywhere}.provider-meta{font-size:12px;padding-top:10px;border-top:1px solid var(--border);margin-bottom:10px}.model-routing-row{border-bottom:1px solid var(--border);padding:4px 0}.model-routing-row:last-child{border:0}.model-routing-name{font-size:13px}.model-switch{font-size:12px}.model-switch[aria-checked="true"] .model-switch-track{background:var(--green)}.pill{font-size:11px;line-height:1.5;padding:3px 8px;font-weight:600;white-space:nowrap}
+table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:11px;font-weight:650;letter-spacing:.15px}td{padding:12px 16px;font-variant-numeric:tabular-nums}tr:hover td{background:var(--surface2)}.mono,code{font-family:"Cascadia Code",Consolas,monospace;font-size:12px}.panel-body{max-width:100%}#log-wrap{max-height:65vh}#log-wrap th{position:sticky;top:0;z-index:1}
+.config-form{gap:10px}.config-form label{font-size:13px;font-weight:550}.config-form input,.config-form select,.config-form textarea,.workspace-search,.connect-steps select{background:var(--surface);font-size:14px;border-radius:7px;padding:9px 11px;color:var(--text);border:1px solid var(--border);min-width:0;max-width:100%}.workspace-search{width:240px}.config-form input:focus,.config-form select:focus,.workspace-search:focus{outline:2px solid var(--accent);outline-offset:1px}.config-intro{padding:16px 20px 0}.config-msg,.default-hint{font-size:12px}.addon-card,.instance-card{background:var(--surface);border-radius:10px;padding:16px}.addon-name{font-size:13px}.addon-desc{font-size:12px}.advanced-panel>summary{padding:15px 20px;font-size:14px}.advanced-panel[open]>summary{margin-bottom:0}.settings-shortcuts{display:flex;flex-wrap:wrap;gap:8px}
+.connect-steps{gap:24px;padding:24px 26px 24px 46px}.connect-steps strong{font-size:15px}.connect-steps p{color:var(--muted);font-size:13px}.connect-steps li+li{border-top:1px solid var(--border);padding-top:22px}.connect-steps pre{font-size:12px}
+#key-gate{background:var(--bg)}.gate-box{padding:32px;box-shadow:var(--shadow);border-radius:14px}.gate-box h2{font-size:24px;letter-spacing:-.5px;margin-top:14px}.gate-box p{font-size:14px}.gate-box label{font-size:13px}.gate-box input{background:var(--surface);font-size:14px;padding:12px}.gate-box .btn{min-height:42px;background:var(--primary);color:var(--on-primary)}
+@media(max-width:1100px){main{padding:24px}.overview-grid,.overview-analytics{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.app-shell,.app-shell.compact{flex-direction:column}.sidebar,.app-shell.compact .sidebar{width:100%;height:auto;position:static;padding:9px 12px;display:block;overflow:visible}.sidebar-brand,.sidebar-bottom,.app-shell.compact .sidebar-brand,.nav-group-label{display:none}.sidebar-nav{display:flex;justify-content:flex-start;gap:5px;overflow-x:auto;padding:2px 2px 5px;scrollbar-width:thin}.nav-item,.app-shell.compact .nav-item{width:auto;flex:none;gap:6px;padding:9px 10px;font-size:12px;min-height:40px}.app-shell.compact .nav-label{display:inline}.nav-icon{width:15px;height:15px}.nav-dot{display:none!important}header{padding:12px 16px;min-height:0}#last-update{display:none}main{padding:20px 14px 32px}.page-heading h2{font-size:25px}.stat-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat-card{padding:14px}.stat-card .value{font-size:23px}.stat-card .sub{font-size:11px}.hero,.setup-card{padding:18px}.quick-grid{grid-template-columns:minmax(0,1fr)}.panel-header{padding:14px 16px}.panel-body.pad,.config-grid,.provider-grid,.addon-grid,.instance-form,.analytics-list{padding:14px}.workspace-search{width:100%}.config-form .row>*{flex-basis:auto}.header-right{gap:6px}.header-right .btn{padding-inline:8px}.connect-steps{padding:20px 16px 20px 34px}}
+@media(prefers-reduced-motion:reduce){.page.active{animation:none}}
 </style>
 </head>
 <body>
@@ -295,7 +325,7 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
 <!-- API key gate -->
 <div id="key-gate">
   <div class="gate-box">
-    <h2>Hermes Router</h2>
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v16M19 4v16M5 12h14M12 5l3 3-3 3M12 13l-3 3 3 3"/></svg></span><h2>Hermes Router</h2>
     <p>Enter your administrator credential to manage Hermes.</p>
     <label for="key-input">Administrator credential</label><input id="key-input" type="password" placeholder="Administrator credential" autocomplete="off">
     <p role="alert" id="gate-error" style="color:var(--red);font-size:12px;min-height:16px;margin:8px 0 0"></p>
@@ -305,19 +335,21 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
 
 <div class="app-shell" inert hidden>
   <aside class="sidebar">
-    <div class="sidebar-brand"><span>Hermes</span> Router</div>
+    <div class="sidebar-brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v16M19 4v16M5 12h14M12 5l3 3-3 3M12 13l-3 3 3 3"/></svg></span><span class="brand-copy">Hermes Router<small>AI gateway</small></span></div>
     <nav class="sidebar-nav" id="sidebar-nav" aria-label="Main navigation">
 <!-- managed-sessions-link -->
-<button class="nav-item active" data-page="overview" onclick="showPage('overview')">Home</button>
-<button class="nav-item" data-page="providers" onclick="showPage('providers')">Providers <span class="nav-dot" id="nav-dot-providers"></span></button>
-<button class="nav-item" data-page="connect" onclick="showPage('connect')">Connect</button>
-<button class="nav-item" data-page="logs" onclick="showPage('logs')">Activity</button>
-<button class="nav-item" data-page="settings" onclick="showPage('settings')">Settings</button></nav>
+<span class="nav-group-label">Workspace</span>
+<button class="nav-item active" data-page="overview" onclick="showPage('overview')" aria-label="Home" title="Home"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span class="nav-label">Home</span></button>
+<button class="nav-item" data-page="providers" onclick="showPage('providers')" aria-label="Providers" title="Providers"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg><span class="nav-label">Providers</span> <span class="nav-dot" id="nav-dot-providers"></span></button>
+<button class="nav-item" data-page="connect" onclick="showPage('connect')" aria-label="Connect" title="Connect"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v5M18 3v5M9 8h12v3a6 6 0 0 1-6 6h-3v4M9 8v3a6 6 0 0 0 3 5"/></svg><span class="nav-label">Connect</span></button>
+<button class="nav-item" data-page="logs" onclick="showPage('logs')" aria-label="Activity" title="Activity"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="nav-label">Activity</span></button>
+<button class="nav-item" data-page="settings" onclick="showPage('settings')" aria-label="Settings" title="Settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span class="nav-label">Settings</span></button></nav>
+    <div class="sidebar-bottom"><button class="btn" id="sidebar-toggle" type="button" aria-label="Collapse sidebar" aria-expanded="true" onclick="toggleWorkspaceSidebar()"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4zM9 4v16M15 9l-3 3 3 3"/></svg><span class="collapse-copy">Collapse sidebar</span></button></div>
   </aside>
 
   <div class="app-main">
     <header>
-      <h1><span>Hermes</span> Router &mdash; Dashboard</h1>
+      <h1>Workspace <span aria-hidden="true">/</span> <span id="workspace-page-title">Home</span></h1>
       <div class="header-right">
         <div class="badge"><div class="dot" id="hdr-dot"></div><span id="hdr-status">connecting</span></div>
         <span id="last-update"></span>
@@ -337,7 +369,22 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
 
       <!-- ── Overview ─────────────────────────────────────────────────────── -->
       <section class="page active" id="page-overview">
-        <section class="overview-grid">
+        <div class="page-heading"><div><h2>Overview</h2><p>Monitor your AI infrastructure and provider usage.</p></div><button class="btn primary" onclick="showPage('providers')">+ Add provider</button></div>
+        <div class="panel" id="overview-metrics">
+          <div class="panel-header"><span class="panel-title">Usage summary</span><span class="muted">Since restart</span></div>
+          <div class="panel-body pad">
+            <div class="stat-row" id="stat-row">
+              <div class="stat-card"><div class="label">Providers</div><div class="value" id="s-providers">—</div><div class="sub" id="s-providers-sub"></div></div>
+              <div class="stat-card"><div class="label">Uptime</div><div class="value" id="s-uptime">—</div><div class="sub">since last restart</div></div>
+              <div class="stat-card"><div class="label">Total Requests</div><div class="value" id="s-requests">—</div><div class="sub" id="s-requests-sub"></div></div>
+              <div class="stat-card"><div class="label">Total Tokens</div><div class="value" id="s-tokens">—</div><div class="sub" id="s-cost"></div></div>
+              <div class="stat-card"><div class="label">Cache Hit Rate</div><div class="value" id="s-hitrate">—</div><div class="sub" id="s-cache-sub"></div></div>
+              <div class="stat-card"><div class="label">Error Rate</div><div class="value" id="s-errrate">—</div><div class="sub" id="s-errrate-sub"></div></div>
+            </div>
+          </div>
+        </div>
+      <div class="overview-analytics"><section class="panel"><div class="panel-header"><span class="panel-title">Request distribution</span><span class="muted">Since restart</span></div><div id="overview-distribution" class="analytics-list"><p class="muted">Waiting for provider statistics.</p></div></section><section class="panel"><div class="panel-header"><span class="panel-title">Provider health</span><button class="btn" onclick="showPage('providers')">View providers</button></div><div id="overview-health" class="analytics-list"><p class="muted">Waiting for provider statistics.</p></div></section></div>
+<section class="overview-grid">
           <div class="hero">
             <div class="hero-top">
               <div>
@@ -379,21 +426,14 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
           </div>
         </section>
 
-        <div class="panel">
-          <div class="panel-header"><span class="panel-title">Usage Summary</span></div>
-          <div class="panel-body pad">
-            <div class="stat-row" id="stat-row">
-              <div class="stat-card"><div class="label">Providers</div><div class="value" id="s-providers">—</div><div class="sub" id="s-providers-sub"></div></div>
-              <div class="stat-card"><div class="label">Uptime</div><div class="value" id="s-uptime">—</div><div class="sub">since last restart</div></div>
-              <div class="stat-card"><div class="label">Total Requests</div><div class="value" id="s-requests">—</div><div class="sub" id="s-requests-sub"></div></div>
-              <div class="stat-card"><div class="label">Total Tokens</div><div class="value" id="s-tokens">—</div><div class="sub" id="s-cost"></div></div>
-              <div class="stat-card"><div class="label">Cache Hit Rate</div><div class="value" id="s-hitrate">—</div><div class="sub" id="s-cache-sub"></div></div>
-              <div class="stat-card"><div class="label">Error Rate</div><div class="value" id="s-errrate">—</div><div class="sub" id="s-errrate-sub"></div></div>
-            </div>
-          </div>
-        </div>
-      </section>
+        </section>
 <section class="page" id="page-providers"><div class="page-heading"><h2>Providers</h2><p>Connect a provider, then check inference in Connect.</p></div>
+        <div class="panel">
+          <div class="panel-header"><span class="panel-title">Provider health &amp; models</span><input type="search" class="workspace-search" id="provider-search" aria-label="Search providers and models" placeholder="Search providers or models" oninput="filterWorkspaceProviders()"></div><p id="provider-search-empty" class="config-intro" hidden>No matching providers or models.</p>
+          <div class="provider-grid" id="provider-card-grid"></div>
+          <p class="model-routing-note" id="model-routing-message" role="status">Model switches apply immediately. Requests already in progress can finish.</p>
+        </div>
+
         <div class="panel">
           <div class="panel-header"><span class="panel-title">Provider Key Setup</span></div>
           <div class="page-intro" style="padding:12px 14px 0">Keys the router uses to call upstream providers (Gemini, OpenAI, …) — not the keys your own apps use to call the router (see Settings → Application access for that).</div>
@@ -460,12 +500,6 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
               <tbody id="keys-tbody"></tbody>
             </table>
           </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header"><span class="panel-title">Provider Health</span><span class="muted">attention first</span></div>
-          <div class="provider-grid" id="provider-card-grid"></div>
-          <p class="model-routing-note" id="model-routing-message" role="status">Model switches apply immediately. Requests already in progress can finish.</p>
         </div>
 
         <details class="panel advanced-panel">
@@ -553,7 +587,7 @@ body{font-size:16px;line-height:1.5}button,input,select,textarea{font-family:inh
           </div>
         </div>
       </section>
-<section class="page" id="page-settings"><div class="page-heading"><h2>Settings</h2><p>Optional features, instances and application access.</p></div><div class="config-form"><label for="theme">Appearance</label><select id="theme" onchange="document.documentElement.dataset.theme=this.value"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+<section class="page" id="page-settings"><div class="page-heading"><div><h2>Settings</h2><p>Preferences, access policies and router configuration.</p></div></div><div class="settings-shortcuts" aria-label="Settings shortcuts"><button class="btn" onclick="jumpWorkspaceSetting('theme')">Appearance</button><button class="btn" onclick="jumpWorkspaceSetting('managed-toggle')">Conversations</button><button class="btn" onclick="jumpWorkspaceSetting('reasoning-default')">Reasoning</button><button class="btn" onclick="jumpWorkspaceSetting('settings-instances')">Instances</button><button class="btn" onclick="jumpWorkspaceSetting('settings-access')">Application access</button></div><div class="config-form"><label for="theme">Appearance</label><select id="theme" onchange="document.documentElement.dataset.theme=this.value"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
         <div class="panel">
           <div class="panel-body pad config-form">
             <label for="managed-toggle">Save conversations on this router</label>
@@ -816,6 +850,7 @@ function showPage(name) {
     if (currentPage !== name)
         pageGeneration++;
     currentPage = name;
+    document.getElementById('workspace-page-title').textContent = ({overview:'Home',providers:'Providers',connect:'Connect',logs:'Activity',settings:'Settings'})[name] || 'Home';
     document.querySelectorAll('.page').forEach(el => el.classList.toggle('active', el.id === 'page-' + name));
     document.querySelectorAll('.nav-item').forEach(el => { el.classList.toggle('active', el.dataset.page === name); if (el.dataset.page === name)
         el.setAttribute('aria-current', 'page');
@@ -953,6 +988,10 @@ function showGate(message) {
     pageGeneration++;
     stop();
     statusData = null;
+    document.getElementById('provider-search').value = '';
+    document.getElementById('provider-search-empty').hidden = true;
+    document.getElementById('overview-distribution').replaceChildren();
+    document.getElementById('overview-health').replaceChildren();
     modelRoutingEpoch++;
     modelRoutingPending.clear();
     usageData = null;
@@ -1186,6 +1225,7 @@ function renderAll() {
     renderInstanceNavHealth();
     renderRotationForm();
     renderStats();
+    renderWorkspaceAnalytics();
     renderProviderCards();
     renderInstances();
     renderProviders();
@@ -1320,6 +1360,7 @@ function renderProviderCards() {
     });
     if (!entries.length) {
         grid.innerHTML = '<div class="provider-card bad"><div class="provider-name">No providers configured</div><div class="provider-model">Add an API key below.</div></div>';
+        filterWorkspaceProviders();
         return;
     }
     grid.innerHTML = entries.map(([name, p]) => {
@@ -1348,6 +1389,7 @@ function renderProviderCards() {
       <button class="btn" ${['queued','running'].includes(p.discovery?.state) ? 'disabled' : ''} onclick="discoverFreeModels(${jsarg(name)},this)">Discover free models</button>
     </div>`;
     }).join('');
+    filterWorkspaceProviders();
 }
 async function setModelEnabled(provider, model, enabled) {
     const identity = JSON.stringify([provider, model]), session = sessionGeneration;
@@ -2557,6 +2599,74 @@ function renderModelCaps() {
     <td>${r.tools ? '<span class="pill pill-ok">yes</span>' : '<span class="pill pill-grey">no</span>'}</td>
     <td>${r.reasoning ? '<span class="pill pill-ok">yes</span>' : '<span class="pill pill-grey">no</span>'}</td>
   </tr>`).join('');
+}
+
+/* Presentation helpers. No new network requests or credential storage. */
+function toggleWorkspaceSidebar() {
+    const compact = document.querySelector('.app-shell').classList.toggle('compact');
+    const button = document.getElementById('sidebar-toggle');
+    button.setAttribute('aria-expanded', String(!compact));
+    button.setAttribute('aria-label', compact ? 'Expand sidebar' : 'Collapse sidebar');
+    button.querySelector('.collapse-copy').textContent = compact ? 'Expand sidebar' : 'Collapse sidebar';
+}
+function jumpWorkspaceSetting(id) {
+    const target = document.getElementById(id);
+    if (!target) return;
+    if (target.tagName === 'DETAILS') target.open = true;
+    for (let p = target.parentElement; p; p = p.parentElement)
+        if (p.tagName === 'DETAILS') p.open = true;
+    target.scrollIntoView({block:'start',behavior:'auto'});
+    (target.tagName === 'DETAILS' ? target.querySelector('summary') : target)?.focus({preventScroll:true});
+}
+function filterWorkspaceProviders() {
+    const query = document.getElementById('provider-search').value.trim().toLowerCase();
+    let visible = 0;
+    for (const card of document.querySelectorAll('#provider-card-grid .provider-card')) {
+        card.hidden = !!query && !card.textContent.toLowerCase().includes(query);
+        if (!card.hidden) visible++;
+    }
+    document.getElementById('provider-search-empty').hidden = !query || visible > 0;
+}
+function renderWorkspaceAnalytics() {
+    if (!statusData) return;
+    const distribution = document.getElementById('overview-distribution');
+    const health = document.getElementById('overview-health');
+    const entries = Object.entries(statusData.providers || {});
+    const count = p => { const n=Number(p.stats?.total_requests); return Number.isFinite(n)?Math.max(0,n):0; };
+    const total = entries.reduce((sum, [,p]) => sum + count(p), 0);
+    distribution.replaceChildren();
+    health.replaceChildren();
+    function appendText(parent, tag, value, cls) {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        node.textContent = value;
+        parent.append(node);
+        return node;
+    }
+    if (!total) appendText(distribution,'p','No upstream requests yet.','muted');
+    else for (const [name,p] of entries.sort((a,b) => count(b[1])-count(a[1])).slice(0,8)) {
+        const row = appendText(distribution,'div','','analytics-row');
+        const caption = appendText(row,'div','','analytics-caption');
+        appendText(caption,'span',name);
+        const n = count(p);
+        appendText(caption,'span',fmt.num(n)+' · '+fmt.pct(n/total*100));
+        const track = appendText(row,'div','','analytics-track');
+        track.setAttribute('aria-hidden','true');
+        const fill = appendText(track,'div','','analytics-fill');
+        fill.style.width = Math.min(100,n/total*100)+'%';
+    }
+    if (total && entries.length>8) appendText(distribution,'p','Top 8 providers; percentages include all providers.','muted');
+    if (!entries.length) appendText(health,'p','No providers configured.','muted');
+    for (const [name,p] of entries.sort((a,b)=>Number(!!b[1].breaker?.open)-Number(!!a[1].breaker?.open)||a[0].localeCompare(b[0])).slice(0,8)) {
+        const row = appendText(health,'div','','health-item');
+        appendText(row,'strong',name);
+        const states = p.model_states || [];
+        const errors = Number(p.stats?.errors)||0;
+        const errorRate = count(p) ? errors/count(p) : 0;
+        const status = p.breaker?.open ? ['Paused','err'] : states.length && states.every(m=>!m.enabled) ? ['Disabled','grey'] : errorRate>.05 ? ['Needs attention','warn'] : count(p) ? ['Active','ok'] : ['Idle','grey'];
+        appendText(row,'span',status[0],'pill pill-'+status[1]);
+    }
+    if (entries.length > 8) appendText(health,'p','Showing 8 of '+entries.length+' providers.','muted');
 }
 </script>
 </body>
