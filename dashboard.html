@@ -326,6 +326,13 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
 .app-shell.compact .sidebar-nav a.nav-item::before{width:18px;height:15px}
 .sidebar,.app-main,main,.page,.panel,.panel-body,.stat-row,.overview-grid,.overview-analytics{min-width:0}
 .sidebar-nav{min-width:0}
+/* Keep expanded settings and wide tables inside the workspace column. */
+#page-settings{grid-template-columns:minmax(0,1fr)}
+#page-settings>.advanced-panel{min-width:0}
+#settings-access .config-grid.narrow{grid-template-columns:minmax(0,1fr)}
+#settings-access .scope-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr))}
+#settings-access .scope-grid.models{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr))}
+#settings-access .panel-body{overflow-x:auto}
 @media(max-width:760px){.app-shell.compact .sidebar-nav a.nav-item{font-size:12px;gap:6px}.app-shell.compact .sidebar-nav a.nav-item::before{width:15px;height:12px}}
 .integration-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}.integration-grid>div{padding:14px;border:1px solid var(--border);border-radius:8px;min-width:0}.integration-grid p{margin:6px 0 10px;font-size:13px}.integration-grid a{font-size:13px;font-weight:550}.page [id]{scroll-margin-top:84px}</style>
 </head>
