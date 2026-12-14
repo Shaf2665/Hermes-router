@@ -1119,7 +1119,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.addEventListener('visibilitychange', () => { stop(); if (!document.hidden)
         void refresh(); });
     window.addEventListener('hashchange', () => showPage(location.hash.slice(1)));
-    document.querySelectorAll('input,select,textarea').forEach(input => { if (input.id && !document.querySelector('label[for="' + input.id + '"]')) {
+    document.querySelectorAll('input,select,textarea').forEach(input => { if (input.id && !input.hasAttribute('aria-label') && !input.hasAttribute('aria-labelledby') && !document.querySelector('label[for="' + input.id + '"]')) {
         const label = input.closest('.config-form')?.querySelector('label');
         input.setAttribute('aria-label', input.placeholder || label?.textContent || input.id.replaceAll('-', ' '));
     } });
