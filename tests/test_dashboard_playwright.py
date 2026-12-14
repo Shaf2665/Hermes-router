@@ -558,3 +558,52 @@ def test_access_key_model_scope_create_use_and_clear(router_server, page):
     scope.uncheck()
     row.get_by_role("button", name="Save", exact=True).click()
     expect(row).to_contain_text("Models: all")
+
+
+def test_workspace_sidebar_search_analytics_and_mobile(router_server, page):
+    login(page, router_server)
+    expect(page.locator("#workspace-page-title")).to_have_text("Home")
+    expect(page.locator("#overview-health")).to_contain_text("local")
+    payload = {"model": "hermes-router", "messages": [{"role": "user", "content": "hello workspace"}]}
+    assert page.request.post(router_server + "/v1/chat/completions",
+                             headers={"Authorization": "Bearer " + AUTH_KEY}, data=payload).status == 200
+    page.get_by_role("button", name="Refresh", exact=True).first.click()
+    expect(page.locator("#overview-distribution")).to_contain_text("local")
+    page.get_by_role("button", name="Collapse sidebar").click()
+    expect(page.locator(".app-shell")).to_have_class(re.compile(r"\bcompact\b"))
+    expect(page.locator("#sidebar-toggle")).to_have_attribute("aria-expanded", "false")
+    page.get_by_role("button", name="Providers", exact=True).click()
+    expect(page.locator("#workspace-page-title")).to_have_text("Providers")
+    search = page.get_by_role("searchbox", name="Search providers and models")
+    search.fill("does-not-exist")
+    expect(page.locator("#provider-search-empty")).to_be_visible()
+    expect(page.locator("#provider-card-grid .provider-card:visible")).to_have_count(0)
+    search.fill("test-local")
+    expect(page.locator("#provider-search-empty")).to_be_hidden()
+    expect(page.get_by_role("switch", name="Route through local / test-local")).to_be_visible()
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(search).to_have_value("test-local")
+    page.get_by_role("button", name="Expand sidebar").click()
+    expect(page.locator("#sidebar-toggle")).to_have_attribute("aria-expanded", "true")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("button", name="Settings", exact=True).click()
+    page.get_by_role("button", name="Application access", exact=True).click()
+    expect(page.locator("#settings-access")).to_have_attribute("open", "")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert page.evaluate("localStorage.length") == 0
+
+
+def test_overview_analytics_renders_untrusted_provider_as_text(router_server, page):
+    def status(route):
+        data = route.fetch().json()
+        template = data["providers"]["local"]
+        data["providers"] = {HOSTILE: {**template, "stats": {
+            **template.get("stats", {}), "total_requests": 12, "errors": 0}}}
+        route.fulfill(json=data)
+    page.route("**/v1/status", status)
+    login(page, router_server)
+    expect(page.locator("#overview-distribution")).to_contain_text(HOSTILE)
+    expect(page.locator("#overview-health")).to_contain_text(HOSTILE)
+    assert page.locator(".overview-analytics img").count() == 0
+    assert page.evaluate("window.hermesXss") is None
