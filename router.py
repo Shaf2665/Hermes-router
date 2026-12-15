@@ -7080,8 +7080,8 @@ def status():
         entry = {
             "discovery": _DISCOVERY_STATUS.get(p["name"]),
             "model_states": [{"model": m, "enabled": _model_enabled(p["name"], m),
-                              "billing": "free" if m in p.get("_discovered_metadata", {}) else
-                                         model_discovery.billing_category(p["name"], m),
+                              "billing": model_discovery.billing_category(
+                                  p["name"], m, discovered_free=m in p.get("_discovered_metadata", {})),
                               "kind": "chat" if m in _provider_models(p) else "embeddings"}
                              for m in _registered_models(p)],
             "keys":  keys.get(p["name"], []),

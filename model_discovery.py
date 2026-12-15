@@ -74,8 +74,14 @@ def zero_priced(item):
 
 
 # Display hints only. Never use these to authorize automatic imports or estimate usage.
-def billing_category(provider, model, item=None):
-    """Prefer explicit catalog prices. Missing prices are not evidence of free usage."""
+def billing_category(provider, model, item=None, *, discovered_free=False):
+    """Classify display labels without inferring an account plan from list rates."""
+    # Groq publishes Developer rates for models also offered on its Free plan.
+    # Free discovery eligibility is not proof of the account's current billing tier.
+    if provider == "groq":
+        return "paid" if model == "llama-3.3-70b-versatile" else "plan"
+    if discovered_free:
+        return "free"
     if item is not None and "pricing" in item:
         if zero_priced(item):
             return "free"
@@ -94,9 +100,9 @@ def billing_category(provider, model, item=None):
             return "paid"
     if provider in {"openai", "anthropic", "kimi", "opencode_go"}:
         return "paid"
-    if (provider, model) in {("gemini", "gemini-4-carbon"), ("groq", "llama-3.3-70b-versatile")}:
+    if provider == "gemini" and model == "gemini-4-carbon":
         return "paid"
-    if provider in {"gemini", "groq", "github_models"}:
+    if provider in {"gemini", "github_models"}:
         return "plan"
     return "unknown"
 

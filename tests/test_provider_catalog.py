@@ -91,6 +91,29 @@ def test_catalog_refuses_redirect_and_oversized_response(monkeypatch):
     assert 'secret' not in result.get_data(as_text=True)
 
 
+def test_groq_catalog_rates_do_not_override_plan_labels(monkeypatch):
+    models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b",
+              "llama-3.3-70b-versatile"]
+    expected = {m: "plan" for m in models}
+    expected["llama-3.3-70b-versatile"] = "paid"
+    monkeypatch.setattr(router, "PROVIDERS", [{
+        "name": "groq", "model": models[0], "models": models, "keys": ["test-key"],
+        "base_url": "http://mock", "_discovered_metadata": {models[1]: {}},
+    }])
+    rows = [{"id": m, "pricing": {"prompt": "0.000001", "completion": "0.000002"}} for m in models]
+    response = Response()
+    response.iter_content = lambda size: iter([json.dumps({"data": rows}).encode()])
+    monkeypatch.setattr(router._HTTP, "get", lambda *a, **kw: response)
+    client = router.app.test_client()
+    presets = client.get("/v1/config/providers", headers=ADMIN).json["model_billing"]["groq"]
+    for _ in range(2):
+        status = client.get("/v1/status", headers=ADMIN).json["providers"]["groq"]["model_states"]
+        catalog = client.post("/v1/config/providers/groq/models", headers=ADMIN, json={"key": "test-key"})
+        assert catalog.json["billing"] == expected
+        assert {m["model"]: m["billing"] for m in status} == expected
+        assert all(presets[m] == expected[m] for m in models if m in presets)
+
+
 def test_catalog_groups_billing_without_selecting_models(monkeypatch, tmp_path):
     monkeypatch.setattr(router, "AUTH_FILE", tmp_path / "auth.json")
     monkeypatch.setattr(router, "ENV_FILE_PATH", tmp_path / "router.env")
