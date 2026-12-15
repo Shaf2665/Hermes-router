@@ -170,6 +170,76 @@ def test_model_switch_save_failure_keeps_confirmed_state(router_server, page):
     expect(switch).to_be_enabled()
 
 
+def test_compact_provider_cards_search_and_refresh(router_server, page):
+    long_id = "needle-" + "x" * 110
+
+    def status(route):
+        data = route.fetch().json()
+        template = data["providers"]["local"]
+        providers = {}
+        for name, count in (("anthropic", 1), ("gemini", 2), ("groq", 3), ("openrouter", 24)):
+            providers[name] = {**template, "model_states": [
+                {"model": long_id if i == 23 else f"model-{i}", "enabled": i != 1,
+                 "kind": "embeddings" if i == 23 else "chat"} for i in range(count)]}
+        providers["anthropic"]["keys"] = []
+        providers["gemini"]["discovery"] = {"state": "running", "message": "Looking up models"}
+        providers["groq"]["discovery"] = {"state": "error", "message": "Catalog unavailable"}
+        providers["openrouter"]["stats"] = {**template["stats"], "avg_latency_ms": 132, "total_requests": 2}
+        data["providers"] = providers
+        route.fulfill(json=data)
+
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 1536, "height": 960})
+    page.route("**/v1/status", status)
+    login(page, router_server)
+    page.get_by_role("button", name="Providers", exact=True).click()
+    cards = page.locator("#provider-card-grid .provider-card")
+    small = cards.filter(has_text="anthropic")
+    large = cards.filter(has_text="openrouter")
+    expect(small.locator(".pill")).to_have_text("no ready keys")
+    expect(small.locator(".provider-meta")).not_to_contain_text("Avg")
+    expect(large).to_contain_text("23/24 models enabled")
+    expect(large).to_contain_text("Avg 132ms")
+    expect(page.get_by_text("Looking up models", exact=True)).to_be_visible()
+    expect(page.get_by_text("Catalog unavailable", exact=True)).to_be_visible()
+    expect(large.get_by_role("switch")).to_have_count(3)
+    assert abs(small.bounding_box()["y"] - large.bounding_box()["y"]) < 1.0
+    assert small.bounding_box()["height"] < large.bounding_box()["height"]
+    search = page.get_by_role("searchbox", name="Search providers and models")
+    search.fill("NEEDLE")
+    expect(page.locator("#provider-card-grid .provider-card:visible")).to_have_count(1)
+    expect(large.get_by_role("switch")).to_have_count(1)
+    expect(large.get_by_text("Embeddings")).to_be_visible()
+    search.clear()
+    expect(large.get_by_role("switch")).to_have_count(3)
+    large.get_by_role("button", name="Show all 24 models for openrouter").click()
+    expect(large.get_by_role("switch")).to_have_count(24)
+    large.locator("summary").click()
+    search.fill("needle")
+    switch = large.get_by_role("switch", name=re.compile("needle"))
+    switch.focus()
+    page.evaluate("() => refresh()")
+    expect(switch).to_be_focused()
+    expect(search).to_have_value("needle")
+    expect(large.get_by_role("button", name="Discover free models")).to_be_visible()
+    search.fill("OpenRouter")
+    expect(large.get_by_role("switch")).to_have_count(24)
+    search.clear()
+    for width in (360, 390):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert len(set(cards.evaluate_all("els => els.map(e => e.offsetLeft)"))) == 1
+        assert large.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    large.get_by_role("button", name="Show fewer for openrouter").click()
+    expect(large.get_by_role("switch")).to_have_count(3)
+    page.route("**/v1/config/providers/openrouter/discover", lambda route: route.fulfill(
+        status=503, json={"error": "Discovery unavailable"}))
+    discover = large.get_by_role("button", name="Discover free models")
+    discover.click()
+    expect(large.get_by_role("status")).to_have_text("Discovery unavailable")
+    expect(discover).to_be_enabled()
+
+
 def test_all_registered_models_are_visible_and_names_are_escaped(router_server, page):
     def status(route):
         data = route.fetch().json()
@@ -558,3 +628,52 @@ def test_access_key_model_scope_create_use_and_clear(router_server, page):
     scope.uncheck()
     row.get_by_role("button", name="Save", exact=True).click()
     expect(row).to_contain_text("Models: all")
+
+
+def test_workspace_sidebar_search_analytics_and_mobile(router_server, page):
+    login(page, router_server)
+    expect(page.locator("#workspace-page-title")).to_have_text("Home")
+    expect(page.locator("#overview-health")).to_contain_text("local")
+    payload = {"model": "hermes-router", "messages": [{"role": "user", "content": "hello workspace"}]}
+    assert page.request.post(router_server + "/v1/chat/completions",
+                             headers={"Authorization": "Bearer " + AUTH_KEY}, data=payload).status == 200
+    page.get_by_role("button", name="Refresh", exact=True).first.click()
+    expect(page.locator("#overview-distribution")).to_contain_text("local")
+    page.get_by_role("button", name="Collapse sidebar").click()
+    expect(page.locator(".app-shell")).to_have_class(re.compile(r"\bcompact\b"))
+    expect(page.locator("#sidebar-toggle")).to_have_attribute("aria-expanded", "false")
+    page.get_by_role("button", name="Providers", exact=True).click()
+    expect(page.locator("#workspace-page-title")).to_have_text("Providers")
+    search = page.get_by_role("searchbox", name="Search providers and models")
+    search.fill("does-not-exist")
+    expect(page.locator("#provider-search-empty")).to_be_visible()
+    expect(page.locator("#provider-card-grid .provider-card:visible")).to_have_count(0)
+    search.fill("test-local")
+    expect(page.locator("#provider-search-empty")).to_be_hidden()
+    expect(page.get_by_role("switch", name="Route through local / test-local")).to_be_visible()
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(search).to_have_value("test-local")
+    page.get_by_role("button", name="Expand sidebar").click()
+    expect(page.locator("#sidebar-toggle")).to_have_attribute("aria-expanded", "true")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("button", name="Settings", exact=True).click()
+    page.get_by_role("button", name="Application access", exact=True).click()
+    expect(page.locator("#settings-access")).to_have_attribute("open", "")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert page.evaluate("localStorage.length") == 0
+
+
+def test_overview_analytics_renders_untrusted_provider_as_text(router_server, page):
+    def status(route):
+        data = route.fetch().json()
+        template = data["providers"]["local"]
+        data["providers"] = {HOSTILE: {**template, "stats": {
+            **template.get("stats", {}), "total_requests": 12, "errors": 0}}}
+        route.fulfill(json=data)
+    page.route("**/v1/status", status)
+    login(page, router_server)
+    expect(page.locator("#overview-distribution")).to_contain_text(HOSTILE)
+    expect(page.locator("#overview-health")).to_contain_text(HOSTILE)
+    assert page.locator(".overview-analytics img").count() == 0
+    assert page.evaluate("window.hermesXss") is None
