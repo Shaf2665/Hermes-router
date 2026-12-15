@@ -80,6 +80,16 @@ subscription) logins are stored separately under `codex_accounts` (via
 > `auth.json` first, then falls back to `.env`. Point at a different file with
 > `ROUTER_AUTH_FILE=/path/to/auth.json`.
 
+To remove an upstream credential, open **Providers → Saved provider keys**.
+Check the provider and masked ending, then choose **Remove**. The short code
+beside the mask distinguishes keys with identical endings. Confirm the removal
+and restart Hermes manually. Until then, the running router may still use the key.
+
+This removes only the copy in `auth.json` under `providers`. Manage matching
+environment keys on the server. To revoke a credential everywhere, revoke it
+with the upstream provider. Application access keys have separate controls in
+**Settings → Application access**.
+
 ## Settings (`.env`)
 
 | Variable | Default | Purpose |
