@@ -108,14 +108,21 @@ main{padding:18px 20px;display:grid;gap:16px;max-width:1180px;margin:0 auto;widt
 .setup-step.done .step-dot{background:var(--green);box-shadow:0 0 6px var(--green)}
 .setup-step.warn .step-dot{background:var(--yellow);box-shadow:0 0 6px var(--yellow)}
 .setup-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
-.provider-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;padding:12px}
+.provider-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;padding:12px}
 .provider-card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px}
 .provider-card.bad{border-color:rgba(248,113,113,.45)}
 .provider-card.warn{border-color:rgba(250,204,21,.45)}
 .provider-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}
 .provider-name{font-weight:700}
 .provider-model{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.model-routing-list{display:grid;gap:10px;margin-top:12px}
+.model-routing-list{display:grid}
+.provider-meta{flex-wrap:wrap}
+.provider-actions{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}
+.provider-actions summary,.model-limit{font:inherit;font-size:13px;color:var(--accent);cursor:pointer;padding:10px 0}
+.model-limit{border:0;background:none}
+.provider-actions details[open]{flex-basis:100%}
+.provider-card .field-hint{overflow-wrap:anywhere}
+.discovery-error{color:var(--red)}
 .model-routing-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .model-routing-name{min-width:0;font-size:14px;color:var(--text);overflow-wrap:anywhere}
 .model-routing-kind{display:block;font-size:10px;color:var(--muted)}
@@ -851,6 +858,7 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
 let csrfToken = '', authenticated = false, connectKey = '';
 let statusData = null, usageData = null, logsData = [], accessKeysData = [], instancesData = [];
 const modelRoutingPending = new Set();
+const discoveryErrors = new Map();
 let modelRoutingEpoch = 0;
 let editingKeyTail = null, autoInstanceBaseUrl = false;
 const INTERVAL = 5000;
@@ -1011,6 +1019,7 @@ function showGate(message) {
     document.getElementById('overview-health').replaceChildren();
     modelRoutingEpoch++;
     modelRoutingPending.clear();
+    discoveryErrors.clear();
     usageData = null;
     logsData = [];
     accessKeysData = [];
@@ -1380,33 +1389,58 @@ function renderProviderCards() {
         filterWorkspaceProviders();
         return;
     }
-    grid.innerHTML = entries.map(([name, p]) => {
+    const expanded = new Set(), discoveryOpen = new Set();
+    for (const card of grid.querySelectorAll('[data-provider-name]')) {
+        if (card.querySelector('.model-limit[aria-expanded="true"]')) expanded.add(card.dataset.providerName);
+        if (card.querySelector('details[open]')) discoveryOpen.add(card.dataset.providerName);
+    }
+    const active = document.activeElement;
+    const focused = grid.contains(active) ? active.dataset.control : null;
+    grid.innerHTML = entries.map(([name, p], index) => {
+        const control = (...parts) => attr(JSON.stringify([name, ...parts]));
         const req = p.stats?.total_requests || 0;
         const err = p.stats?.errors || 0;
         const erp = req ? err / req * 100 : 0;
         const ready = (p.keys || []).filter(k => k.status === 'ready').length;
         const brk = p.breaker?.open;
         const models = p.model_states || [];
-        const allDisabled = models.length > 0 && models.every(m => !m.enabled);
-        const cls = brk || erp > 25 ? 'bad' : erp > 5 ? 'warn' : '';
+        const enabled = models.filter(m => m.enabled).length;
+        const allDisabled = models.length > 0 && !enabled;
+        const latency = p.stats?.avg_latency_ms;
+        const busy = ['queued','running'].includes(p.discovery?.state);
+        const failure = !busy && discoveryErrors.get(name);
+        const failed = failure || p.discovery?.state === 'error';
+        const notice = failure || p.discovery?.message || (failed ? 'Discovery failed.' : busy ? 'Discovering models…' : '');
+        const cls = brk || erp > 25 ? 'bad' : erp > 5 || (!ready && !allDisabled) ? 'warn' : '';
         const pill = allDisabled ? '<span class="pill pill-grey">disabled</span>' : brk ? '<span class="pill pill-err">paused</span>' :
+            !ready ? '<span class="pill pill-warn">no ready keys</span>' :
             erp > 25 ? '<span class="pill pill-err">check</span>' :
                 erp > 5 ? '<span class="pill pill-warn">watch</span>' :
                     '<span class="pill pill-ok">ready</span>';
-        return `<div class="provider-card ${cls}">
+        return `<div class="provider-card ${cls}" data-provider-name="${attr(name)}">
       <div class="provider-head"><span class="provider-name">${esc(name)}</span>${pill}</div>
-      ${models.length ? `<div class="model-routing-list">${models.map(m => {
+      <div class="provider-meta"><span>${ready} ready key${ready === 1 ? '' : 's'}</span><span>${enabled}/${models.length} models enabled</span>
+        ${Number.isFinite(latency) ? `<span>Avg ${fmt.ms(latency)}</span>` : ''}</div>
+      ${models.length ? `<div class="model-routing-list" id="provider-models-${index}">${models.map(m => {
           const pending = modelRoutingPending.has(JSON.stringify([name, m.model]));
-          return `<div class="model-routing-row"><span class="model-routing-name">${esc(m.model)}${m.kind === 'embeddings' ? '<span class="model-routing-kind">Embeddings</span>' : ''}</span>
-          <button type="button" role="switch" class="model-switch" aria-label="${attr('Route through ' + name + ' / ' + m.model)}" aria-checked="${m.enabled ? 'true' : 'false'}" ${pending ? 'disabled aria-busy="true"' : ''}
+          return `<div class="model-routing-row" data-model="${attr(m.model)}"><span class="model-routing-name">${esc(m.model)}${m.kind === 'embeddings' ? '<span class="model-routing-kind">Embeddings</span>' : ''}</span>
+          <button type="button" role="switch" class="model-switch" data-control="${control('model', m.model)}" aria-label="${attr('Route through ' + name + ' / ' + m.model)}" aria-checked="${m.enabled ? 'true' : 'false'}" ${pending ? 'disabled aria-busy="true"' : ''}
           onclick="setModelEnabled(${jsarg(name)},${jsarg(m.model)},${!m.enabled})"><span class="model-switch-track" aria-hidden="true"></span><span>${m.enabled ? 'On' : 'Off'}</span></button></div>`;
       }).join('')}</div>` : `<div class="provider-model" title="${attr(p.model || '')}">${esc(p.model || 'no model')}</div>`}
-      <div class="provider-meta"><span>${ready} ready key${ready === 1 ? '' : 's'}</span><span>${fmt.ms(p.stats?.avg_latency_ms)}</span></div>
-      <p class="field-hint" role="status">${esc(p.discovery?.message || '')}</p>
-      <button class="btn" ${['queued','running'].includes(p.discovery?.state) ? 'disabled' : ''} onclick="discoverFreeModels(${jsarg(name)},this)">Discover free models</button>
+      <div class="provider-actions">
+        ${models.length > 3 ? `<button type="button" class="model-limit" data-control="${control('limit')}" aria-controls="provider-models-${index}"
+            aria-expanded="${expanded.has(name)}" onclick="this.setAttribute('aria-expanded',this.getAttribute('aria-expanded') !== 'true');filterWorkspaceProviders()"></button>` : ''}
+        <details ${discoveryOpen.has(name) ? 'open' : ''}>
+          <summary data-control="${control('summary')}" aria-label="Discovery for ${attr(name)}">Discovery</summary>
+          ${!busy && !failed && notice ? `<p class="field-hint">${esc(notice)}</p>` : ''}
+          <button class="btn" data-control="${control('discover')}" ${busy ? 'disabled' : ''} onclick="discoverFreeModels(${jsarg(name)},this)">Discover free models</button>
+        </details>
+      </div>
+      ${busy || failed ? `<p class="field-hint ${failed ? 'discovery-error' : ''}" role="status">${esc(notice)}</p>` : ''}
     </div>`;
     }).join('');
     filterWorkspaceProviders();
+    if (focused) grid.querySelector(`[data-control="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
 }
 async function setModelEnabled(provider, model, enabled) {
     const identity = JSON.stringify([provider, model]), session = sessionGeneration;
@@ -2178,13 +2212,22 @@ function onDiscoveryModeChange() {
     document.getElementById('cfg-free-tier-note').hidden = !accountPlan;
 }
 async function discoverFreeModels(provider, button) {
-    await runAction(button, async () => {
-        const r = await adminFetch('/v1/config/providers/' + encodeURIComponent(provider) + '/discover', {
-            method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-        const data = await r.json();
-        if (!r.ok) throw new Error(apiError(data) || 'Discovery failed.');
-        await refresh();
-    });
+    const session = sessionGeneration;
+    try {
+        await runAction(button, async () => {
+            const r = await adminFetch('/v1/config/providers/' + encodeURIComponent(provider) + '/discover', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+            const data = await r.json();
+            if (!authenticated || session !== sessionGeneration) return;
+            if (!r.ok) throw new Error(apiError(data) || 'Discovery failed.');
+            discoveryErrors.delete(provider);
+            await refresh();
+        });
+    } catch (error) {
+        if (!authenticated || session !== sessionGeneration) return;
+        discoveryErrors.set(provider, error.message);
+        renderProviderCards();
+    }
 }
 function onKeyProviderChange() {
     providerSelectionGeneration++;
@@ -2639,7 +2682,22 @@ function filterWorkspaceProviders() {
     const query = document.getElementById('provider-search').value.trim().toLowerCase();
     let visible = 0;
     for (const card of document.querySelectorAll('#provider-card-grid .provider-card')) {
-        card.hidden = !!query && !card.textContent.toLowerCase().includes(query);
+        const name = card.dataset.providerName || '';
+        const filterModels = query && !name.toLowerCase().includes(query);
+        const limit = card.querySelector('.model-limit');
+        const expanded = limit?.getAttribute('aria-expanded') === 'true';
+        const rows = card.querySelectorAll('.model-routing-row');
+        if (limit) {
+            limit.hidden = !!filterModels;
+            limit.textContent = expanded ? 'Show fewer' : `Show all ${rows.length} models`;
+            limit.setAttribute('aria-label', limit.textContent + ' for ' + name);
+        }
+        let matches = false;
+        rows.forEach((row, i) => {
+            row.hidden = filterModels ? !row.dataset.model.toLowerCase().includes(query) : !expanded && i >= 3;
+            if (!row.hidden) matches = true;
+        });
+        card.hidden = !!filterModels && !matches && !card.querySelector('.provider-model')?.title.toLowerCase().includes(query);
         if (!card.hidden) visible++;
     }
     document.getElementById('provider-search-empty').hidden = !query || visible > 0;
