@@ -257,6 +257,60 @@ def test_all_registered_models_are_visible_and_names_are_escaped(router_server, 
     assert page.evaluate("window.hermesXss") is None
 
 
+def test_remove_saved_provider_key_without_live_provider(router_server, page):
+    login(page, router_server)
+    page.get_by_role("button", name="Providers", exact=True).click()
+    inventory = page.locator("#saved-provider-keys")
+    expect(inventory).to_have_text("No saved provider keys.")
+    page.locator("#cfg-key-provider").select_option("gemini")
+    page.locator("#cfg-auto-free").select_option("manual")
+    page.locator("#cfg-provider-custom-models").fill("test-local")
+    page.locator("#cfg-key-value").fill("synthetic-browser-ABC123")
+    page.get_by_role("button", name="Save provider", exact=True).click()
+    expect(page.locator("#cfg-key-msg")).to_contain_text("Saved")
+    expect(inventory).to_contain_text("gemini")
+    expect(inventory).to_contain_text("ABC123")
+    expect(inventory).not_to_contain_text("synthetic-browser")
+    expect(page.locator("#provider-card-grid")).not_to_contain_text("gemini")
+    remove = inventory.get_by_role("button", name=re.compile("Remove gemini"))
+    dialog = page.get_by_role("dialog")
+    remove.click()
+    expect(dialog).to_contain_text("gemini")
+    expect(dialog).to_contain_text("ABC123")
+    expect(dialog).to_contain_text("last saved key")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_hidden()
+    expect(remove).to_be_enabled()
+
+    def reject(route):
+        if route.request.method == "DELETE":
+            route.fulfill(status=500, json={"error": "synthetic-browser-ABC123"})
+        else:
+            route.continue_()
+
+    page.route("**/v1/config/keys", reject)
+    page.set_viewport_size({"width": 360, "height": 800})
+    remove.click()
+    confirm = dialog.get_by_role("button", name="Remove saved key")
+    expect(confirm).to_be_visible()
+    confirm.click()
+    result = page.locator("#saved-key-result")
+    expect(result).to_contain_text("not confirmed")
+    expect(result).not_to_contain_text("synthetic-browser")
+    expect(remove).to_be_enabled()
+    page.unroute("**/v1/config/keys", reject)
+    remove.click()
+    confirm.click()
+    expect(result).to_contain_text("Removed the saved copy")
+    expect(inventory).to_have_text("No saved provider keys.")
+    expect(page.locator("#saved-key-pending")).to_contain_text("Restart Hermes manually")
+    page.reload()
+    expect(page.locator("#saved-key-pending")).to_contain_text("gemini")
+    expect(inventory).to_have_text("No saved provider keys.")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_provider_presets_key_link_live_models_and_multiple_selection(router_server, page):
     login(page, router_server)
     page.locator('[data-page="providers"]').click()

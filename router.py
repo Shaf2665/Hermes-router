@@ -40,8 +40,10 @@ import requests
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 
-def _load_env(path: str = ".env"):
-    """Load key=value pairs from a .env file into os.environ (no-op if missing)."""
+def _load_env(path: str = ".env", target=None):
+    """Load key=value pairs into the given mapping or the process environment."""
+    if target is None:
+        target = os.environ
     p = Path(path)
     if not p.exists():
         return
@@ -49,7 +51,7 @@ def _load_env(path: str = ".env"):
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, _, v = line.partition("=")
-            os.environ.setdefault(k.strip(), v.strip())
+            target.setdefault(k.strip(), v.strip())
 
 _load_env(os.environ.get("HR_ENV_FILE", ".env"))
 
@@ -449,7 +451,7 @@ _INITIALIZATION_STATE = {"state": "initializing"}
 _model_state: dict = {}
 
 
-def _keys(env_var: str) -> list[str]:
+def _keys(env_var: str, source=None) -> list[str]:
     """Collect all keys for a provider from three naming conventions (combined + de-duped):
       1. Singular:  MISTRAL_API_KEY=k1
       2. Plural:    MISTRAL_API_KEYS=k1,k2,k3   (comma-separated)
@@ -457,22 +459,24 @@ def _keys(env_var: str) -> list[str]:
     The plural form is the canonical multi-key env var; singular and numbered are
     convenience aliases that are merged in automatically.
     """
+    if source is None:
+        source = os.environ
     collected = []
     # singular (drop the trailing S if the caller passed the plural form)
     singular = env_var[:-1] if env_var.endswith("S") else env_var
     if singular != env_var:
-        single = os.environ.get(singular, "").strip()
+        single = source.get(singular, "").strip()
         if single:
             collected.append(single)
     # plural / comma-separated
-    for piece in os.environ.get(env_var, "").split(","):
+    for piece in source.get(env_var, "").split(","):
         piece = piece.strip()
         if piece:
             collected.append(piece)
     # numbered suffixes on the singular name (_2, _3, ...)
     i = 2
     while True:
-        nv = os.environ.get(f"{singular}_{i}", "").strip()
+        nv = source.get(f"{singular}_{i}", "").strip()
         if not nv:
             break
         collected.append(nv)
@@ -1044,8 +1048,12 @@ def _locked_access(fn):
 _env_write_line = _locked_access(_env_write_line)
 
 
-def _read_auth_doc():
-    doc = json.loads(AUTH_FILE.read_text()) if AUTH_FILE.exists() else {}
+def _provider_tail(key):
+    return key[-6:] if len(key) > 8 else "******"
+
+
+def _read_auth_doc(**json_options):
+    doc = json.loads(AUTH_FILE.read_text(), **json_options) if AUTH_FILE.exists() else {}
     if not isinstance(doc, dict):
         raise ValueError("auth.json must contain an object")
     return doc
@@ -2509,7 +2517,7 @@ class CredentialPool:
             for entry in self.pools.get(provider_name, {}).get(model, ()):
                 if entry["key"] == key:
                     entry["cool_until"] = time.time() + retry_after
-                    log.warning(f"  {provider_name} key ...{key[-6:]} model {model} cooling for {retry_after}s")
+                    log.warning(f"  {provider_name} key ...{_provider_tail(key)} model {model} cooling for {retry_after}s")
                     return
 
     def mark_key_down(self, provider_name: str, key: str, retry_after: int = 30):
@@ -2521,7 +2529,7 @@ class CredentialPool:
                 for entry in entries:
                     if entry["key"] == key:
                         entry["cool_until"] = now + retry_after
-            log.warning(f"  {provider_name} key ...{key[-6:]} cooling {retry_after}s (all models)")
+            log.warning(f"  {provider_name} key ...{_provider_tail(key)} cooling {retry_after}s (all models)")
 
     def rename_model(self, provider_name: str, old: str, new: str):
         """Re-key a model's deque — used when the startup probe auto-discovers a
@@ -4354,7 +4362,7 @@ def forward(provider: dict, key: str, payload: dict, streaming: bool,
     if provider.get("protocol") == "codex":
         token = codex_creds.get_access_token(key)   # key is the account_id
         if not token:
-            log.error(f"  codex: no valid token for account ...{key[-6:]}")
+            log.error(f"  codex: no valid token for account ...{_provider_tail(key)}")
             return None
         model = _resolve_model(provider, payload, model)
         cleaned = []
@@ -5456,7 +5464,7 @@ def _route_completion(payload: dict, streaming: bool, ns: str = ""):
                     _continuations.consume(next(reversed(turns.values())))
                 except continuity.ContinuationError as exc:
                     return ("error", {"error": {"message": str(exc), "code": "reasoning_continuity_unsupported"}}, 400)
-            log.info(f"→ Trying {name}/{model} ...{key[-6:]}")
+            log.info(f"→ Trying {name}/{model} ...{_provider_tail(key)}")
             _req_ctx.attempts += 1
             t0   = time.time()
             try:
@@ -5939,7 +5947,7 @@ def embeddings():
             if time.monotonic() >= _req_ctx.deadline:
                 _settle_request_usage(getattr(g, "usage_reservation", None), None, "", failed=True)
                 return jsonify({"error": {"message": "Router request deadline exceeded", "type": "router_error"}}), 504
-            log.info(f"→ Trying {name} embeddings ({em}) ...{key[-6:]}")
+            log.info(f"→ Trying {name} embeddings ({em}) ...{_provider_tail(key)}")
             t0   = time.time()
             resp = forward_embeddings(provider, key, payload)
             elapsed = time.time() - t0
@@ -6430,6 +6438,87 @@ def config_model_enabled():
             return jsonify({"error": {"message": "Could not save model switch. Routing is unchanged."}}), 503
         _DISABLED_MODELS = frozenset(disabled)
     return jsonify({**body, "restart_required": False, "routing_revision": _model_policy_revision()})
+
+
+def _provider_key_id(provider, key):
+    data = json.dumps(["hermes-provider-key-v1", provider, key]).encode()
+    return hmac.new(ADMIN_API_KEY.encode(), data, hashlib.sha256).hexdigest()[:32]
+
+
+def _unique_auth_fields(pairs):
+    # A normal JSON round trip silently discards earlier duplicate fields.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate credential store fields")
+    return fields
+
+
+def _provider_key_inventory(doc):
+    providers = doc.get("providers", {})
+    if not isinstance(providers, dict):
+        raise ValueError("Invalid providers")
+    # Check the running environment and any edits awaiting the next restart.
+    file_env = {}
+    _load_env(ENV_FILE_PATH, target=file_env)
+    rows = []
+    for provider, keys in providers.items():
+        if provider not in KEY_SETTABLE_PROVIDERS:
+            continue
+        if not isinstance(keys, list) or any(not isinstance(k, str) or not k.strip() for k in keys):
+            raise ValueError("Invalid key list")
+        env = PROVIDER_KEY_ENV[provider]
+        external = set(_keys(env)) | set(_keys(env, file_env))
+        unique = dict.fromkeys(k.strip() for k in keys)
+        for key in unique:
+            identity = _provider_key_id(provider, key)
+            rows.append({"provider": provider, "id": identity, "count": len(unique),
+                         "label": f"••••{_provider_tail(key)} · {identity[:8]}",
+                         "in_environment": key in external})
+    return rows
+
+
+# Process-local so a page reload retains the reminder and a restart clears it.
+_REMOVED_PROVIDER_KEYS = {}
+
+
+@app.route("/v1/config/keys", methods=["GET", "DELETE"])
+@_locked_access
+def config_provider_keys():
+    def reply(payload, status=200):
+        return jsonify(payload), status, {"Cache-Control": "no-store"}
+
+    err = _admin_check()
+    if err:
+        response = app.make_response(err)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    try:
+        doc = _read_auth_doc(object_pairs_hook=_unique_auth_fields)
+        rows = _provider_key_inventory(doc)
+        if request.method == "DELETE":
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict) or type(body.get("count")) is not int:
+                return reply({"error": "Select a saved provider key."}, 400)
+            row = next((r for r in rows if r["provider"] == body.get("provider")
+                        and r["id"] == body.get("id")), None)
+            if not row:
+                return reply({"error": "Saved key not found. Refresh the list."}, 404)
+            if row["count"] != body["count"]:
+                return reply({"error": "Saved keys changed. Review the updated list."}, 409)
+            provider = row["provider"]
+            # Preserve the original spelling and order of all unrelated entries.
+            doc["providers"][provider] = [
+                k for k in doc["providers"][provider] if _provider_key_id(provider, k.strip()) != row["id"]]
+            _atomic_write_text(AUTH_FILE, json.dumps(doc, indent=2, allow_nan=False) + "\n")
+            _REMOVED_PROVIDER_KEYS[row["id"]] = (provider, row["in_environment"])
+            return reply({"removed": True, "restart_required": True,
+                          "in_environment": row["in_environment"]})
+        for row in rows:
+            _REMOVED_PROVIDER_KEYS.pop(row["id"], None)
+        return reply({"keys": rows, "pending_restart": sorted({p for p, _ in _REMOVED_PROVIDER_KEYS.values()}),
+                      "environment_remaining": sorted({p for p, env in _REMOVED_PROVIDER_KEYS.values() if env})})
+    except (OSError, ValueError, RecursionError):
+        return reply({"error": "Could not read or save provider keys. Check the server configuration."}, 500)
 
 
 @app.route("/v1/config/keys/<provider>", methods=["POST"])
@@ -6974,7 +7063,7 @@ def status():
                 entries = [e for e in entries if e["key"] in active]
             keys[name] = [
                 {
-                    "key_tail": e["key"][-6:],
+                    "key_tail": _provider_tail(e["key"]),
                     "status":   "cooling" if e["cool_until"] > now else "ready",
                     "ready_in": max(0, round(e["cool_until"] - now)),
                     "requests": pool.key_requests_for(name, e["key"]),
