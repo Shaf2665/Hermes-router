@@ -18,8 +18,19 @@ quality-first comparison of the exact models Hermes Router uses by default.
 
 ## Add a provider from the dashboard
 
-Open **Providers**, choose a provider and follow **Get API key**. Paste your key,
-leave **Automatically add free chat models** selected, and click **Save provider**.
+Search for a provider, including one you haven’t connected yet. Select **Set up**
+or choose **Configure** on a live card. For manual edits you can leave the API key
+blank if Hermes already has one. Select **Choose free and paid models** and
+**Refresh model list** to browse the provider’s catalog.
+
+Filter by **Free**, **Paid**, **Depends on plan** or **Price unknown**.
+Billing labels describe catalog prices or known provider terms. Check your own
+plan and credits before enabling a model. Filtering keeps selections, including
+hidden ones. Review the selection before saving. Use the switches on the card
+to pause or resume individual models.
+
+For automatic setup, follow **Get API key**. Paste your key,
+select **Automatically add free chat models**, and click **Save provider**.
 Hermes activates the key immediately and reads the catalog in the background.
 The provider card shows queued, running, complete or an error with a retry button.
 No router restart is needed for this automatic path or for model On/Off switches.
@@ -39,7 +50,7 @@ Hermes then imports only the documented Free-plan chat models, currently GPT-OSS
 plan changes. Developer accounts can be billed for the same model IDs.
 
 Providers with missing prices, unsupported catalogs or no confirmed free chat models
-will say so; Hermes does not guess that they are free. Use **Choose models manually**
+will say so. Use **Choose free and paid models**
 to select models explicitly. **Refresh model list** can include paid models; manual
 configuration may still require a restart where the runtime reports it. Existing
 manual paid models are not converted to free models by enabling discovery.

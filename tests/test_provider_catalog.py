@@ -91,6 +91,30 @@ def test_catalog_refuses_redirect_and_oversized_response(monkeypatch):
     assert 'secret' not in result.get_data(as_text=True)
 
 
+def test_catalog_groups_billing_without_selecting_models(monkeypatch, tmp_path):
+    monkeypatch.setattr(router, "AUTH_FILE", tmp_path / "auth.json")
+    monkeypatch.setattr(router, "ENV_FILE_PATH", tmp_path / "router.env")
+    response = Response()
+    rows = [{"id": "qwen/a:free"}, {"id": "qwen/b:free", "pricing": {"prompt": "0.02"}},
+            {"id": "qwen/c", "pricing": {"prompt": 0, "completion": "0"}},
+            {"id": "qwen/d", "pricing": {"prompt": 0, "completion": 0, "request": 1}},
+            {"id": "qwen/e:free", "pricing": {"prompt": "NaN", "completion": "0"}},
+            {"id": "qwen/f"}, {"id": "qwen/inactive", "active": False}]
+    response.iter_content = lambda size: iter([json.dumps({"data": rows}).encode()])
+    monkeypatch.setattr(router._HTTP, "get", lambda *a, **kw: response)
+    client = router.app.test_client()
+    result = client.post("/v1/config/providers/openrouter/models", headers=ADMIN, json={"key": "synthetic"})
+    assert result.json["billing"] == {"qwen/a:free":"free", "qwen/b:free":"paid", "qwen/c":"free",
+                                      "qwen/d":"paid", "qwen/e:free":"unknown", "qwen/f":"unknown"}
+    assert result.json["models"] == sorted(result.json["billing"])
+    prices = client.get("/v1/config/providers", headers=ADMIN).json["model_billing"]
+    assert set(prices) == set(PROVIDER_PRESETS)
+    assert prices["gemini"]["gemini-4-carbon"] == "paid"
+    assert prices["groq"]["openai/gpt-oss-120b"] == "plan"
+    assert set(prices["anthropic"].values()) == {"paid"}
+    assert not router.AUTH_FILE.exists() and not router.ENV_FILE_PATH.exists()
+
+
 def test_new_provider_never_falls_back_to_an_unselected_paid_model(monkeypatch):
     response = Response()
     response.status_code = 404

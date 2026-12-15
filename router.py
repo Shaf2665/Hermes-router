@@ -6316,6 +6316,9 @@ def config_providers():
         "model_settable": [p for p in PROVIDER_MODEL_ENV if p not in saved],
         "defaults": PROVIDER_MODEL_DEFAULT,
         "presets": {**PROVIDER_PRESETS, **editable},
+        "model_billing": {name: {m: model_discovery.billing_category(name, m)
+                                  for m in preset["models"]}
+                          for name, preset in PROVIDER_PRESETS.items()},
         "discovery": dict(_DISCOVERY_STATUS),
         "free_tier_providers": sorted(model_discovery.FREE_TIER_CHAT_MODELS),
         "free_tier_confirmed": {p["name"]: _free_tier_confirmed(p) for p in PROVIDERS},
@@ -6387,17 +6390,18 @@ def config_provider_models(provider):
         items = payload.get("data", [])
         if not isinstance(items, list):
             raise ValueError("invalid catalog")
-        models = set()
+        billing = {}
         for item in items[:5000]:
             model = item.get("id") if isinstance(item, dict) else None
             if provider == "gemini" and isinstance(model, str):
                 model = model.removeprefix("models/")
-            if isinstance(model, str) and len(model) <= 200 and re.fullmatch(r"[A-Za-z0-9@+._\-:/]+", model):
-                models.add(model)
-        if not models:
+            if model_discovery.valid_model_id(model) and item.get("active") is not False:
+                tier = model_discovery.billing_category(provider, model, item)
+                billing[model] = tier if billing.get(model, tier) == tier else "unknown"
+        if not billing:
             return jsonify({"error": {"message": "No compatible model IDs returned. Use the suggestions or enter a model ID."}}), 502
-        return jsonify({"models": sorted(models), "source": "live",
-                        "notice": "This list may include paid models. Check prices before selecting."})
+        return jsonify({"models": sorted(billing), "billing": billing, "source": "live",
+                        "notice": "Check account pricing and chat support before saving."})
     except (requests.RequestException, ValueError, TypeError, AttributeError):
         # Do not return upstream bodies or exception text: either may echo secrets.
         return jsonify({"error": {"message": "Could not load the provider catalog. Use the suggestions or enter a model ID."}}), 502
@@ -7076,6 +7080,8 @@ def status():
         entry = {
             "discovery": _DISCOVERY_STATUS.get(p["name"]),
             "model_states": [{"model": m, "enabled": _model_enabled(p["name"], m),
+                              "billing": "free" if m in p.get("_discovered_metadata", {}) else
+                                         model_discovery.billing_category(p["name"], m),
                               "kind": "chat" if m in _provider_models(p) else "embeddings"}
                              for m in _registered_models(p)],
             "keys":  keys.get(p["name"], []),
