@@ -154,14 +154,13 @@ These steps are the same for native, Docker and server installations.
 ### 1. Add your AI provider
 
 1. Sign in to the dashboard with your **administrator key**.
-2. Open **Providers** and choose a provider.
+2. Open **Providers**, search for the provider and select **Set up**.
 3. Click **Get API key** to open its website. Sign in/create your provider account
    and obtain a key. Check the available models and any billing requirements.
-4. Paste the key into Hermes. For a provider with free models (such as Gemini,
-   OpenRouter or Groq), keep **Model selection** on *Automatically add free chat
-   models*. For a paid account (OpenAI, Anthropic and most others), choose
-   *Choose models manually*, click **Refresh model list** (or use the suggestions)
-   and select at least one model your account can use.
+4. Paste the provider API key. Select *Automatically add free chat models* for
+   confirmed free options only. To choose specific models, select *Choose free
+   and paid models*, click **Refresh model list** and check the models you want.
+   Review the selected models across all filters before saving.
 5. Click **Save provider**.
 
 With automatic model selection, Hermes looks up the provider's **free** chat models in

@@ -257,6 +257,51 @@ def test_all_registered_models_are_visible_and_names_are_escaped(router_server, 
     assert page.evaluate("window.hermesXss") is None
 
 
+def test_provider_search_billing_filters_and_existing_key(router_server, page):
+    auth = {"Authorization": "Bearer " + ADMIN_KEY}
+    assert page.request.post(router_server + "/v1/config/keys/openrouter", headers=auth,
+                             data={"key":"synthetic-test-key", "discover_free":False}).ok
+    login(page, router_server)
+    page.get_by_role("button", name="Providers", exact=True).click()
+    search = page.locator("#provider-search")
+    search.fill("ANTHRO")
+    page.get_by_role("button", name="Set up Anthropic").click()
+    expect(page.locator("#cfg-key-provider")).to_have_value("anthropic")
+    page.locator("#cfg-key-value").fill("do-not-reuse")
+    search.fill("openrouter")
+    page.get_by_role("button", name="Set up OpenRouter").click()
+    expect(page.locator("#cfg-key-value")).to_have_value("")
+    prices = {"vendor/paid":"paid", "vendor/free:free":"free", "vendor/check":"unknown"}
+    page.route("**/v1/config/providers/openrouter/models", lambda route: route.fulfill(
+        json={"models": list(prices), "billing": prices, "notice":"Test catalog"}))
+    writes = []
+    page.on("request", lambda req: writes.append(req.url) if "/config/keys/" in req.url else None)
+    page.get_by_role("button", name="Refresh model list").click()
+    expect(page.locator("#cfg-provider-model-status")).to_contain_text("3 models")
+    expect(page.locator("#cfg-provider-models input:checked")).to_have_count(0)
+    page.locator("#catalog-billing").select_option("paid")
+    page.get_by_role("checkbox", name="vendor/paid").check()
+    page.locator("#catalog-billing").select_option("free")
+    page.locator("#catalog-query").fill("free")
+    expect(page.locator("#cfg-provider-models input:visible")).to_have_count(1)
+    expect(page.locator("#catalog-count")).to_contain_text("1 selected")
+    expect(page.locator("#catalog-review")).to_contain_text("vendor/paid")
+    page.get_by_role("button", name="Save provider", exact=True).click()
+    expect(page.locator("#cfg-key-msg")).to_contain_text("Saved")
+    assert not writes
+    assert page.request.get(router_server + "/v1/config/providers", headers=auth).json()["configured_models"]["openrouter"] == "vendor/paid"
+    for width in (390, 360):
+        page.set_viewport_size({"width": width, "height": 810})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.locator("#client-format").select_option("vscode")
+    expect(page.locator("#connect-endpoint")).to_have_text(router_server)
+    page.locator("#client-format").select_option("compatible")
+    expect(page.locator("#connect-endpoint")).to_have_text(router_server + "/v1")
+    expect(page.locator("#client-snippet")).to_contain_text("YOUR_APPLICATION_KEY")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_remove_saved_provider_key_without_live_provider(router_server, page):
     login(page, router_server)
     page.get_by_role("button", name="Providers", exact=True).click()

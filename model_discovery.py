@@ -73,6 +73,34 @@ def zero_priced(item):
         return False
 
 
+# Display hints only. Never use these to authorize automatic imports or estimate usage.
+def billing_category(provider, model, item=None):
+    """Prefer explicit catalog prices. Missing prices are not evidence of free usage."""
+    if item is not None and "pricing" in item:
+        if zero_priced(item):
+            return "free"
+        prices = item["pricing"]
+        if isinstance(prices, dict):
+            try:
+                if any(Decimal(str(v)).is_finite() and Decimal(str(v)) > 0 for v in prices.values()):
+                    return "paid"
+            except (InvalidOperation, ValueError, TypeError):
+                pass
+        return "unknown"
+    if provider == "openrouter":
+        if model.endswith(":free") or model == "openrouter/free":
+            return "free"
+        if model in {"google/gemini-4-carbon", "openai/gpt-oss-120b"}:
+            return "paid"
+    if provider in {"openai", "anthropic", "kimi", "opencode_go"}:
+        return "paid"
+    if (provider, model) in {("gemini", "gemini-4-carbon"), ("groq", "llama-3.3-70b-versatile")}:
+        return "paid"
+    if provider in {"gemini", "groq", "github_models"}:
+        return "plan"
+    return "unknown"
+
+
 def free_chat_models(provider, items, free_tier_confirmed=False):
     selected = {}
     for item in items:

@@ -348,7 +348,38 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
 #settings-access .scope-grid.models{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr))}
 #settings-access .panel-body{overflow-x:auto}
 @media(max-width:760px){.app-shell.compact .sidebar-nav a.nav-item{font-size:12px;gap:6px}.app-shell.compact .sidebar-nav a.nav-item::before{width:15px;height:12px}}
-.integration-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}.integration-grid>div{padding:14px;border:1px solid var(--border);border-radius:8px;min-width:0}.integration-grid p{margin:6px 0 10px;font-size:13px}.integration-grid a{font-size:13px;font-weight:550}.page [id]{scroll-margin-top:84px}</style>
+.integration-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}.integration-grid>div{padding:14px;border:1px solid var(--border);border-radius:8px;min-width:0}.integration-grid p{margin:6px 0 10px;font-size:13px}.integration-grid a{font-size:13px;font-weight:550}.page [id]{scroll-margin-top:84px}
+.provider-finder,.catalog-tools,.client-field,.connect-steps .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.provider-finder{padding:16px 20px;border-bottom:1px solid var(--border)}
+.provider-finder .workspace-search{flex:1;min-width:min(270px,100%)}
+#provider-results{display:flex;flex-wrap:wrap;gap:8px;flex-basis:100%;max-height:178px;overflow:auto}
+#provider-results:empty{display:none}
+.provider-actions .configure-provider{background:none;border:none;color:var(--accent);font:inherit;font-size:13px;cursor:pointer;min-height:40px}
+#provider-setup{scroll-margin-top:88px}
+#provider-setup .config-grid + .config-grid{border-top:1px solid var(--border)}
+#cfg-provider-custom-models{display:block;width:100%;margin:6px 0}
+#cfg-manual-models .field-hint{margin:6px 0}
+.catalog-tools,.client-field,.connect-steps .row{margin:10px 0}
+.catalog-tools input,.connect-steps .row input{flex:1 1 150px;min-width:0}
+#cfg-provider-models{max-height:320px;overflow:auto;margin-bottom:12px}
+#cfg-provider-models label{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere;min-height:40px;font-weight:400}
+#cfg-provider-models input{width:auto;flex:none;accent-color:var(--accent)}
+.billing-group{padding:6px 0;border-top:1px solid var(--border)}
+.billing-caption{font-size:12px;font-weight:600;color:var(--muted)}
+.billing-caption[data-billing="paid"]{color:var(--yellow)}
+.billing-caption[data-billing="free"]{color:var(--green)}
+.connect-steps li{min-width:0;overflow-wrap:anywhere}
+.connect-steps .btn{margin:0}
+.connect-steps .row .btn{flex:0 1 auto}
+#connect-key-panel .row input{flex-basis:100%}
+#catalog-review{overflow-wrap:anywhere;color:var(--text);margin:6px 0 10px}
+#client-snippet{margin:12px 0}
+.client-field code{flex:1 1 180px;font-size:13px;overflow-wrap:anywhere}
+@media(min-width:1060px){
+  .connect-steps{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);column-gap:52px}
+  .connect-steps li:last-child{grid-column:2;grid-row:1/4;border:0;padding:0}
+}
+</style>
 </head>
 <body>
 
@@ -460,14 +491,20 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
         </section>
 <section class="page" id="page-providers"><div class="page-heading"><h2>Providers</h2><p>Connect a provider, then check inference in Connect.</p></div>
         <div class="panel">
-          <div class="panel-header"><span class="panel-title">Provider health &amp; models</span><input type="search" role="searchbox" class="workspace-search" id="provider-search" aria-label="Search providers and models" placeholder="Search providers or models" oninput="filterWorkspaceProviders()"></div><p id="provider-search-empty" class="config-intro" hidden>No matching providers or models.</p>
+          <div class="provider-finder">
+            <label for="provider-search" class="panel-title">Find a provider</label>
+            <input type="search" class="workspace-search" id="provider-search" aria-label="Search providers and models" placeholder="Search all providers or active models" oninput="renderProviderResults();filterWorkspaceProviders()">
+            <button type="button" class="btn" onclick="configureProvider('custom')">Add custom provider</button>
+            <div id="provider-results"></div>
+          </div>
+          <p id="provider-search-empty" class="config-intro" hidden>No matching providers or models.</p>
           <div class="provider-grid" id="provider-card-grid"></div>
           <p class="model-routing-note" id="model-routing-message" role="status">Model switches apply immediately. Requests already in progress can finish.</p>
         </div>
 
-        <div class="panel">
-          <div class="panel-header"><span class="panel-title">Provider Key Setup</span></div>
-          <div class="page-intro" style="padding:12px 14px 0">Keys the router uses to call upstream providers (Gemini, OpenAI, …) — not the keys your own apps use to call the router (see Settings → Application access for that).</div>
+        <div class="panel" id="provider-setup">
+          <div class="panel-header"><span class="panel-title">Provider Key Setup</span><button class="btn" onclick="document.getElementById('provider-search').focus()">Find another provider</button></div>
+          <div class="page-intro" style="padding:12px 20px 0">Use your provider’s API key here. Create a separate application key in Connect for each client.</div>
           <div class="config-grid">
             <div class="config-form">
               <label for="cfg-key-provider">1. Choose a provider</label>
@@ -485,25 +522,37 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
               <input id="cfg-key-value" type="password" placeholder="paste provider API key" autocomplete="off">
               <p id="cfg-provider-key-help" class="field-hint" hidden></p>
               <label id="cfg-no-key-row" hidden><input id="cfg-no-key" type="checkbox" style="width:auto"> No API key (local or unauthenticated server)</label>
+            </div>
+            <div class="config-form">
               <label for="cfg-auto-free" id="cfg-auto-free-label">3. Model selection</label>
-              <select id="cfg-auto-free" onchange="onDiscoveryModeChange()"><option value="auto">Automatically add free chat models</option><option value="manual">Choose models manually</option></select>
+              <select id="cfg-auto-free" onchange="onDiscoveryModeChange()"><option value="auto">Automatically add free chat models</option><option value="manual">Choose free and paid models</option></select>
               <p class="field-hint" id="cfg-auto-free-hint">Automatic discovery adds every confirmed free chat model from the provider catalog. Unknown prices are skipped. Existing model switches are kept.</p>
               <label id="cfg-free-tier-label" hidden><input id="cfg-free-tier" type="checkbox" style="width:auto"> My Groq account uses the Free plan</label>
               <p id="cfg-free-tier-note" class="field-hint" hidden>Groq does not report your billing plan in its model list. Confirm only for a Free account; Developer accounts are billed. Uncheck and save again if your plan changes.</p>
               <div id="cfg-manual-models" hidden>
               <button class="btn" onclick="runAction(this,()=>loadProviderModels())">Refresh model list</button>
               <p class="field-hint" id="cfg-provider-model-status" role="status"></p>
-              <div id="cfg-provider-models" style="max-height:220px;overflow:auto"></div>
+              <div class="catalog-tools">
+                <input id="catalog-query" type="search" aria-label="Search catalog models" placeholder="Filter model IDs" oninput="filterCatalog()">
+                <select id="catalog-billing" aria-label="Filter by billing" onchange="filterCatalog()">
+                  <option value="">All prices</option><option value="free">Free</option><option value="paid">Paid</option>
+                  <option value="plan">Depends on plan</option><option value="unknown">Price unknown</option>
+                </select>
+              </div>
+              <div id="cfg-provider-models"></div>
+              <p class="field-hint" id="catalog-count" role="status"></p>
+              <p class="field-hint" id="catalog-review" hidden></p>
               <label for="cfg-provider-custom-models">Other model IDs (optional, comma-separated)</label>
               <input id="cfg-provider-custom-models" placeholder="Paste a model ID if it is not listed">
-              <p class="field-hint">Only selected models will be saved. A free tier does not mean every model is free. Check the provider’s prices and limits.</p>
+              <p class="field-hint">Saving replaces the manual chat list. Paid, plan-dependent and unpriced models may incur charges. Use the switches above to pause individual models.</p>
               </div>
               <div class="row">
                 <button class="btn primary" onclick="runAction(this,()=>addKey())">Save provider</button>
               </div>
               <div class="config-msg" id="cfg-key-msg"></div>
             </div>
-
+          </div>
+          <div class="config-grid">
             <div class="config-form">
               <div class="field-line">
                 <h3>Saved provider keys</h3>
@@ -521,7 +570,9 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
                   <button class="btn danger" value="remove">Remove saved key</button>
                 </form>
               </dialog>
-              <label>Key rotation</label>
+            </div>
+            <div class="config-form">
+              <label for="cfg-rotation-value">Key rotation</label>
               <select id="cfg-rotation-value">
                 <option value="round-robin">Spread requests across keys</option>
                 <option value="sequential">Use one key before the next</option>
@@ -597,11 +648,40 @@ table{font-size:13px}th{padding:12px 16px;background:var(--surface2);font-size:1
         </div>
       </details></section>
 <section class="page" id="page-connect">
-<div class="page-heading"><div><h2>Connect your tool</h2><p>Check a real request, then use the same application key in your client.</p></div></div><section class="panel"><div class="panel-header"><span class="panel-title">Client integrations</span></div><div class="panel-body pad integration-grid"><div><strong>VS Code</strong><p class="muted">Copilot Chat and router monitoring.</p><a href="https://github.com/Shaf2665/Hermes-router/blob/main/documentation/vscode-extension.md" target="_blank" rel="noopener noreferrer">Setup guide</a></div><div><strong>Codex CLI / Claude Code</strong><p class="muted">Local coding-session continuation (preview).</p><a href="https://github.com/Shaf2665/Hermes-router/tree/main/plugins/hermes-router" target="_blank" rel="noopener noreferrer">Bridge guide</a></div><div><strong>OpenCode</strong><p class="muted">Custom OpenAI-compatible provider; verify tools and context limits.</p><a href="https://opencode.ai/docs/providers/#custom" target="_blank" rel="noopener noreferrer">Provider configuration</a></div></div></section>
-<ol class="connect-steps"><li><strong>Connect a provider</strong><p>Add its credential in Providers, apply any required restart, then return here.</p><button class="btn" onclick="showPage('providers')">Open Providers</button></li>
-<li class="config-form"><strong>Create an application key</strong><p>This key can send requests. Keep your administrator credential for managing Hermes.</p><label for="connect-name">Application name</label><input id="connect-name" value="My first client"><button class="btn primary" id="connect-create" onclick="createConnectKey()">Create application key</button><div id="connect-key-panel" hidden><label for="connect-key">Copy this key now; it is shown once</label><div class="row"><input id="connect-key" readonly type="password" autocomplete="off"><button class="btn" onclick="copyConnectKey()">Copy application key</button><button class="btn" onclick="dismissConnectKey()">Forget key on this page</button></div></div><div id="connect-create-msg" class="config-msg" role="status"></div></li>
-<li><strong>Check the connection</strong><p>Sends “Reply with OK” through your configured provider using this application key. A small upstream charge may apply.</p><button class="btn primary" id="connect-test" onclick="testConnection()" disabled>Send test request</button><div id="connect-test-msg" class="config-msg" role="status"></div></li>
-<li><strong>Connect your client</strong><p>OpenAI-compatible endpoint: <code id="connect-endpoint"></code> · model: <code>hermes-router</code></p><label for="client-format">Client format</label><select id="client-format" onchange="renderClientSnippet()"><option value="curl">curl (POSIX shell)</option><option value="python">OpenAI Python SDK</option><option value="vscode">Hermes VS Code extension</option></select><pre id="client-snippet" tabindex="0"></pre><p class="field-hint">Replace YOUR_APPLICATION_KEY with your copied key. Snippets keep credentials out of the page after dismissal.</p></li></ol>
+  <div class="page-heading"><div><h2>Connect your app</h2><p>Use a Hermes application key in your client. Keep your provider and administrator keys on the router.</p></div></div>
+  <ol class="connect-steps">
+    <li><strong>Check your provider</strong>
+      <p id="connect-readiness">Choose a provider and enable a chat model.</p>
+      <button class="btn" onclick="showPage('providers')">Open Providers</button>
+    </li>
+    <li class="config-form"><strong>Get an application key</strong>
+      <p>Already have one? Use it directly in your app. Otherwise name your app and create a key here.</p>
+      <label for="connect-name">Application name</label>
+      <div class="row"><input id="connect-name" value="My first client"><button class="btn primary" id="connect-create" onclick="createConnectKey()">Create application key</button></div>
+      <div id="connect-key-panel" hidden><label for="connect-key">Save this key now. It is shown only once.</label>
+        <div class="row"><input id="connect-key" readonly type="password" autocomplete="off"><button class="btn" onclick="copyConnectKey()">Copy application key</button>
+        <button class="btn" onclick="dismissConnectKey()">Forget key on this page</button></div>
+      </div>
+      <div id="connect-create-msg" class="config-msg" role="status"></div>
+    </li>
+    <li><strong>Test the new key (optional)</strong>
+      <p>This sends a short request to a provider and may cost money. The test uses the key created on this page.</p>
+      <button class="btn primary" id="connect-test" onclick="testConnection()" disabled>Send test request</button>
+      <div id="connect-test-msg" class="config-msg" role="status"></div>
+    </li>
+    <li><strong>Set up your client</strong>
+      <p>Choose a format, then paste your application key in place of YOUR_APPLICATION_KEY.</p>
+      <div class="client-field"><label for="client-format">Client format</label>
+        <select id="client-format" onchange="renderClientSnippet()"><option value="curl">curl (POSIX shell)</option><option value="python">OpenAI Python SDK</option><option value="vscode">Hermes VS Code extension</option><option value="compatible">Other OpenAI-compatible app</option></select>
+      </div>
+      <div class="client-field"><strong>Base URL</strong><code id="connect-endpoint"></code><button class="btn" onclick="copySetup('connect-endpoint')">Copy URL</button></div>
+      <div class="client-field"><strong>Model</strong><code id="connect-model">hermes-router</code><button class="btn" onclick="copySetup('connect-model')">Copy model</button></div>
+      <pre id="client-snippet" tabindex="0"></pre>
+      <button class="btn" onclick="copySetup('client-snippet')">Copy example</button>
+      <div id="connect-copy-msg" class="config-msg" role="status"></div>
+    </li>
+  </ol>
+  <section class="panel"><div class="panel-header"><span class="panel-title">Client integrations</span></div><div class="panel-body pad integration-grid"><div><strong>VS Code</strong><p class="muted">Copilot Chat and router monitoring.</p><a href="https://github.com/Shaf2665/Hermes-router/blob/main/documentation/vscode-extension.md" target="_blank" rel="noopener noreferrer">Setup guide</a></div><div><strong>Codex CLI / Claude Code</strong><p class="muted">Local coding-session continuation (preview).</p><a href="https://github.com/Shaf2665/Hermes-router/tree/main/plugins/hermes-router" target="_blank" rel="noopener noreferrer">Bridge guide</a></div><div><strong>OpenCode</strong><p class="muted">Custom OpenAI-compatible provider; verify tools and context limits.</p><a href="https://opencode.ai/docs/providers/#custom" target="_blank" rel="noopener noreferrer">Provider configuration</a></div></div></section>
 </section><section class="page" id="page-logs"><div class="page-heading"><h2>Activity</h2><p>Recent requests across this router. Administrator access required.</p></div>
         <div class="panel">
           <div class="panel-header">
@@ -1037,6 +1117,8 @@ function showGate(message) {
     stop();
     statusData = null;
     document.getElementById('provider-search').value = '';
+    document.getElementById('provider-results').replaceChildren();
+    catalogBilling.clear();
     document.getElementById('provider-search-empty').hidden = true;
     document.getElementById('remove-provider-dialog').close('cancel');
     for (const id of ['saved-provider-keys','saved-key-pending','saved-key-result','remove-key-title','remove-key-warning'])
@@ -1128,10 +1210,21 @@ async function testConnection() {
         button.disabled = !connectKey;
     }
 }
+async function copySetup(id) {
+    try {
+        await navigator.clipboard.writeText(document.getElementById(id).textContent);
+        setMsg('connect-copy-msg', 'Copied. Examples use a placeholder for your key.', true);
+    } catch {
+        setMsg('connect-copy-msg', 'Clipboard unavailable. Select the text and copy it manually.', false);
+    }
+}
 function renderClientSnippet() {
     const endpoint = location.origin + '/v1';
-    document.getElementById('connect-endpoint').textContent = endpoint;
+    const format = document.getElementById('client-format').value;
+    document.getElementById('connect-endpoint').textContent = format === 'vscode' ? location.origin : endpoint;
+    document.getElementById('connect-copy-msg').textContent = '';
     const snippets = {
+        compatible: `Base URL: ${endpoint}\nModel: hermes-router\nAPI key: YOUR_APPLICATION_KEY`,
         python: `from openai import OpenAI
 client = OpenAI(base_url=${JSON.stringify(endpoint)}, api_key="YOUR_APPLICATION_KEY")
 print(client.chat.completions.create(model="hermes-router", messages=[{"role":"user","content":"Hello"}]))`,
@@ -1272,6 +1365,11 @@ function keyDots(keys) {
 }
 // ── render all ────────────────────────────────────────────────────────────────
 function renderAll() {
+    const ready = Object.entries(statusData?.providers || {}).filter(([,p]) =>
+        !p.breaker?.open && p.keys?.some(k => k.status === 'ready') && p.model_states?.some(m => m.kind === 'chat' && m.enabled));
+    document.getElementById('connect-readiness').textContent = ready.length
+        ? 'Enabled chat models and ready keys on ' + ready.map(([name]) => name).join(', ') + '.'
+        : 'Open Providers to add a key and enable a chat model. Restart Hermes if prompted.';
     renderPlainOverview();
     renderNavHealth();
     renderInstanceNavHealth();
@@ -1449,11 +1547,13 @@ function renderProviderCards() {
         ${Number.isFinite(latency) ? `<span>Avg ${fmt.ms(latency)}</span>` : ''}</div>
       ${models.length ? `<div class="model-routing-list" id="provider-models-${index}">${models.map(m => {
           const pending = modelRoutingPending.has(JSON.stringify([name, m.model]));
-          return `<div class="model-routing-row" data-model="${attr(m.model)}"><span class="model-routing-name">${esc(m.model)}${m.kind === 'embeddings' ? '<span class="model-routing-kind">Embeddings</span>' : ''}</span>
+          const tier = catalogBilling.get(name)?.[m.model] || m.billing || 'unknown';
+          return `<div class="model-routing-row" data-model="${attr(m.model)}"><span class="model-routing-name">${esc(m.model)}<span class="model-routing-kind billing-caption" data-billing="${attr(tier)}">${m.kind === 'embeddings' ? '<span>Embeddings</span> · ' : ''}${esc(billingNames[tier] || 'Price unknown')}</span></span>
           <button type="button" role="switch" class="model-switch" data-control="${control('model', m.model)}" aria-label="${attr('Route through ' + name + ' / ' + m.model)}" aria-checked="${m.enabled ? 'true' : 'false'}" ${pending ? 'disabled aria-busy="true"' : ''}
           onclick="setModelEnabled(${jsarg(name)},${jsarg(m.model)},${!m.enabled})"><span class="model-switch-track" aria-hidden="true"></span><span>${m.enabled ? 'On' : 'Off'}</span></button></div>`;
       }).join('')}</div>` : `<div class="provider-model" title="${attr(p.model || '')}">${esc(p.model || 'no model')}</div>`}
       <div class="provider-actions">
+        ${configProviders?.key_settable.includes(name) ? `<button class="configure-provider" data-control="${control('configure')}" aria-label="Configure ${attr(name)}" onclick="configureProvider(${jsarg(name)})">Configure</button>` : ''}
         ${models.length > 3 ? `<button type="button" class="model-limit" data-control="${control('limit')}" aria-controls="provider-models-${index}"
             aria-expanded="${expanded.has(name)}" onclick="this.setAttribute('aria-expanded',this.getAttribute('aria-expanded') !== 'true');filterWorkspaceProviders()"></button>` : ''}
         <details ${discoveryOpen.has(name) ? 'open' : ''}>
@@ -2142,6 +2242,12 @@ async function removeProviderKey(key, session) {
         if (response.status === 404 || response.status === 409) {
             setMsg(result, 'The saved keys changed. Review the refreshed list before retrying.', false);
         } else if (response.ok && data.removed === true) {
+            if (configProviders?.copyable_provider_keys && !data.in_environment) {
+                const counts = configProviders.copyable_provider_keys;
+                counts[key.provider] = Math.max(0, (counts[key.provider] || 0) - 1);
+                if (!counts[key.provider] && document.getElementById('cfg-key-provider').value === key.provider)
+                    document.getElementById('cfg-provider-key-help').hidden = true;
+            }
             setWarnMsg(result, 'Removed the saved copy of ' + key.provider + ' ' + key.label +
                 '. Restart Hermes manually to apply.' + (data.in_environment ? ' A matching environment key remains.' : ''));
             showRestartBanner();
@@ -2169,11 +2275,13 @@ async function fetchConfigProviders() {
         if (!authenticated || session !== sessionGeneration)
             return;
         configProviders = data;
+        renderProviderResults();
+        renderProviderCards();
         const keySel = document.getElementById('cfg-key-provider');
         const previous = keySel.value;
         keySel.innerHTML = configProviders.key_settable.slice().sort((a,b) =>
             (configProviders.presets?.[a]?.label || a).localeCompare(configProviders.presets?.[b]?.label || b))
-            .map(p => `<option value="${attr(p)}">${esc(configProviders.presets?.[p]?.label || p)} — ${esc(configProviders.presets?.[p]?.access || '')}</option>`).join('');
+            .map(p => `<option value="${attr(p)}">${esc(configProviders.presets?.[p]?.label || p)}</option>`).join('');
         if (previous && configProviders.key_settable.includes(previous)) keySel.value = previous;
         else { keySel.value = 'gemini'; onKeyProviderChange(); }
         const modelSel = document.getElementById('cfg-model-provider');
@@ -2297,17 +2405,75 @@ async function saveCustomProvider(provider, key, models, generation, session) {
         if (session === sessionGeneration) setMsg('cfg-key-msg', 'Save interrupted. Check the provider list and retry.', false);
     }
 }
+const billingNames = {free:'Free', paid:'Paid', plan:'Depends on plan', unknown:'Price unknown'};
+const catalogBilling = new Map();
+function renderProviderResults() {
+    if (!configProviders) return;
+    const query = document.getElementById('provider-search').value.trim().toLowerCase();
+    const names = query ? configProviders.key_settable : ['gemini','anthropic','openrouter','groq'];
+    document.getElementById('provider-results').innerHTML = names.map(name => {
+        const label = configProviders.presets[name]?.label || name;
+        if (query && !(name + ' ' + label).toLowerCase().includes(query)) return '';
+        return `<button class="btn" onclick="configureProvider(${jsarg(name)})">Set up ${esc(label)}</button>`;
+    }).join('');
+}
+function configureProvider(name) {
+    if (!configProviders?.key_settable.includes(name)) return;
+    const picker = document.getElementById('cfg-key-provider');
+    if (picker.value !== name) {
+        picker.value = name;
+        onKeyProviderChange();
+    }
+    document.getElementById('cfg-auto-free').value = 'manual';
+    onDiscoveryModeChange();
+    document.getElementById('provider-setup').scrollIntoView({block:'start'});
+    document.getElementById(name === 'custom' ? 'cfg-custom-name' : 'cfg-key-value').focus({preventScroll:true});
+}
 function selectedProviderModels() {
-    return [...document.querySelectorAll('#cfg-provider-models input:checked')].map(el => el.value);
+    // Grouping by billing must not change the configured primary model.
+    return [...document.querySelectorAll('#cfg-provider-models input:checked')]
+        .sort((a,b) => a.dataset.order - b.dataset.order).map(el => el.value);
 }
 function renderProviderModelChoices(models, selected) {
-    document.getElementById('cfg-provider-models').innerHTML = [...new Set([...selected, ...models])].map(model =>
-        `<label style="display:flex;gap:8px;align-items:center;overflow-wrap:anywhere"><input type="checkbox" style="width:auto" value="${attr(model)}" ${selected.includes(model) ? 'checked' : ''}>${esc(model)}</label>`).join('');
+    const name = document.getElementById('cfg-key-provider').value;
+    const live = statusData?.providers?.[name]?.model_states || [];
+    const prices = new Map(live.map(m => [m.model, m.billing]));
+    const groups = new Map(Object.keys(billingNames).map(tier => [tier, []]));
+    const checked = new Set(selected);
+    [...new Set([...selected, ...models])].forEach((model,index) => {
+        const tier = catalogBilling.get(name)?.[model] || prices.get(model) || configProviders.model_billing?.[name]?.[model];
+        const group = groups.get(tier) || groups.get('unknown');
+        group.push(`<label><input type="checkbox" data-order="${index}" value="${attr(model)}" ${checked.has(model) ? 'checked' : ''} onchange="filterCatalog()">${esc(model)}</label>`);
+    });
+    document.getElementById('cfg-provider-models').innerHTML = [...groups].map(([tier,rows]) => rows.length ?
+        `<div class="billing-group" data-tier="${tier}"><div class="billing-caption" data-billing="${tier}">${billingNames[tier]}</div>${rows.join('')}</div>` : '').join('');
+    filterCatalog();
+}
+function filterCatalog() {
+    const query = document.getElementById('catalog-query').value.trim().toLowerCase();
+    const tier = document.getElementById('catalog-billing').value;
+    let shown = 0;
+    for (const group of document.querySelectorAll('.billing-group')) {
+        const before = shown;
+        for (const row of group.querySelectorAll('label')) {
+            row.hidden = (tier && group.dataset.tier !== tier) || !row.textContent.toLowerCase().includes(query);
+            if (!row.hidden) shown++;
+        }
+        group.hidden = before === shown;
+    }
+    const selected = document.querySelectorAll('#cfg-provider-models input:checked');
+    document.getElementById('catalog-count').textContent = (shown ? shown + ' shown' : 'No matches') + ' · ' + selected.length + ' selected across all filters';
+    const billable = [...selected].filter(el => el.closest('.billing-group').dataset.tier !== 'free');
+    const review = document.getElementById('catalog-review');
+    review.hidden = !billable.length;
+    review.textContent = 'May incur charges · ' + billable.slice(0, 4).map(el => el.value).join(', ') +
+        (billable.length > 4 ? ' and ' + (billable.length - 4) + ' more' : '');
 }
 function onDiscoveryModeChange() {
     const automatic = document.getElementById('cfg-auto-free').value === 'auto';
     const provider = document.getElementById('cfg-key-provider').value;
     document.getElementById('cfg-manual-models').hidden = automatic;
+    document.getElementById('cfg-auto-free-hint').hidden = !automatic;
     const accountPlan = automatic && (configProviders?.free_tier_providers || []).includes(provider);
     document.getElementById('cfg-free-tier-label').hidden = !accountPlan;
     document.getElementById('cfg-free-tier-note').hidden = !accountPlan;
@@ -2332,13 +2498,14 @@ async function discoverFreeModels(provider, button) {
 }
 function onKeyProviderChange() {
     providerSelectionGeneration++;
+    document.getElementById('catalog-query').value = '';
+    document.getElementById('catalog-billing').value = '';
     const provider = document.getElementById('cfg-key-provider').value;
     const preset = configProviders?.presets?.[provider];
     document.getElementById('cfg-key-value').value = '';
     document.getElementById('cfg-provider-custom-models').value = '';
     document.getElementById('cfg-key-msg').textContent = '';
     document.getElementById('cfg-free-tier').checked = configProviders?.free_tier_confirmed?.[provider] === true;
-    onDiscoveryModeChange();
     if (!preset) return;
     const editable = !!preset.editable;
     document.getElementById('cfg-custom-name-row').hidden = provider !== 'custom';
@@ -2350,21 +2517,27 @@ function onKeyProviderChange() {
     document.getElementById('cfg-no-key-row').hidden = !editable;
     document.getElementById('cfg-no-key').checked = false;
     const keyHelp = document.getElementById('cfg-provider-key-help');
-    keyHelp.hidden = !editable;
+    keyHelp.hidden = !editable && !configProviders.copyable_provider_keys?.[provider];
     keyHelp.textContent = preset.has_key ? 'Leave blank to keep the saved key at the same address. Paste a key to replace it.'
         : 'Optional for local servers. Keys are stored only on your router.';
     // Custom servers are never auto-discovered: models are always chosen manually.
     const mode = document.getElementById('cfg-auto-free');
+    if (!editable) {
+        keyHelp.textContent = 'A key is configured. Leave the field blank for manual model edits. Paste a key to add it or start automatic discovery.';
+        mode.value = configProviders.copyable_provider_keys?.[provider] || preset.access === 'Paid / subscription' ? 'manual' : 'auto';
+    }
     for (const id of ['cfg-auto-free', 'cfg-auto-free-label', 'cfg-auto-free-hint'])
         document.getElementById(id).hidden = editable;
-    if (editable) { mode.value = 'manual'; onDiscoveryModeChange(); }
+    if (editable) mode.value = 'manual';
+    onDiscoveryModeChange();
     document.getElementById('cfg-provider-access').textContent = preset.access;
     document.getElementById('cfg-provider-note').textContent = preset.note;
     document.getElementById('cfg-provider-url').value = preset.base_url;
     document.getElementById('cfg-provider-key-link').href = preset.key_url;
     const configured = configProviders.configured_models?.[provider];
     const selected = configured ? configured.split(',').map(m=>m.trim()).filter(Boolean) : [];
-    renderProviderModelChoices(preset.models || [], selected);
+    const active = (statusData?.providers?.[provider]?.model_states || []).filter(m => m.kind === 'chat').map(m => m.model);
+    renderProviderModelChoices([...active, ...(preset.models || [])], selected);
     document.getElementById('cfg-provider-model-status').textContent = 'Suggestions — refresh for your account’s current catalog, or enter a model ID below.';
 }
 async function loadProviderModels() {
@@ -2382,7 +2555,9 @@ async function loadProviderModels() {
         const data = await response.json();
         if (generation !== providerSelectionGeneration || session !== sessionGeneration || !authenticated) return;
         if (!response.ok) { status.textContent = apiError(data) || 'Could not load models. Suggestions are still available.'; return; }
+        catalogBilling.set(provider, data.billing || {});
         renderProviderModelChoices(data.models, selectedProviderModels());
+        renderProviderCards();
         status.textContent = `${data.models.length} models from provider. ${data.notice}`;
     } catch (_) {
         if (generation === providerSelectionGeneration && session === sessionGeneration)
@@ -2393,7 +2568,8 @@ async function addKey() {
     const provider = document.getElementById('cfg-key-provider').value;
     const key = document.getElementById('cfg-key-value').value.trim();
     const editable = !!configProviders?.presets?.[provider]?.editable;
-    if (!key && !editable) {
+    const reuse = !key && !editable && configProviders.copyable_provider_keys?.[provider] > 0 && document.getElementById('cfg-auto-free').value === 'manual';
+    if (!key && !editable && !reuse) {
         setMsg('cfg-key-msg', 'Enter a key first.', false);
         return;
     }
@@ -2406,25 +2582,30 @@ async function addKey() {
     const generation = providerSelectionGeneration, session = sessionGeneration;
     if (editable) return saveCustomProvider(provider, key, models, generation, session);
     try {
-        const r = await adminFetch('/v1/config/keys/'  + encodeURIComponent(provider), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key, discover_free: automatic, ...(automatic && (configProviders?.free_tier_providers || []).includes(provider) ? {free_tier_confirmed:document.getElementById('cfg-free-tier').checked} : {}) }),
-        });
-        const d = await r.json();
-        if (!r.ok) {
-            setMsg('cfg-key-msg', apiError(d) || 'Failed.', false);
-            return;
-        }
-        if (session !== sessionGeneration || !authenticated) return;
-        document.getElementById('saved-key-result').textContent = '';
-        void loadSavedProviderKeys();
-        if (d.restart_required) showRestartBanner();
-        if (generation === providerSelectionGeneration) document.getElementById('cfg-key-value').value = '';
-        if (automatic) {
-            if (generation === providerSelectionGeneration) setMsg('cfg-key-msg', 'Key saved. Looking for free chat models in the background. See the provider card for the result; no restart needed.', true);
-            void refresh();
-            return;
+        let d = {restart_required: !configProviders.key_counts?.[provider], total_keys:configProviders.copyable_provider_keys?.[provider]};
+        if (!reuse) {
+            const r = await adminFetch('/v1/config/keys/'  + encodeURIComponent(provider), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key, discover_free: automatic, ...(automatic && (configProviders?.free_tier_providers || []).includes(provider) ? {free_tier_confirmed:document.getElementById('cfg-free-tier').checked} : {}) }),
+            });
+            d = await r.json();
+            if (!r.ok) {
+                setMsg('cfg-key-msg', apiError(d) || 'Failed.', false);
+                return;
+            }
+            if (session !== sessionGeneration || !authenticated) return;
+            document.getElementById('saved-key-result').textContent = '';
+            void loadSavedProviderKeys();
+            if (d.restart_required) showRestartBanner();
+            if (generation === providerSelectionGeneration) document.getElementById('cfg-key-value').value = '';
+            if (configProviders.copyable_provider_keys)
+                configProviders.copyable_provider_keys[provider] = Math.max(configProviders.copyable_provider_keys[provider] || 0, d.total_keys || 1);
+            if (automatic) {
+                if (generation === providerSelectionGeneration) setMsg('cfg-key-msg', 'Key saved. Looking for free chat models in the background. See the provider card for the result; no restart needed.', true);
+                void refresh();
+                return;
+            }
         }
         const modelResponse = await adminFetch('/v1/config/model/' + encodeURIComponent(provider), {
             method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({model:models.join(',')})
@@ -2432,7 +2613,7 @@ async function addKey() {
         const modelData = await modelResponse.json();
         if (session !== sessionGeneration || generation !== providerSelectionGeneration || !authenticated) return;
         if (!modelResponse.ok) {
-            setMsg('cfg-key-msg', 'Key saved, but models were not saved. ' + (apiError(modelData) || 'Retry before restarting.'), false);
+            setMsg('cfg-key-msg', (reuse ? 'Models were not saved. ' : 'Key saved, but models were not saved. ') + (apiError(modelData) || 'Retry before restarting.'), false);
             return;
         }
         configProviders.configured_models[provider] = models.join(',');
@@ -2803,7 +2984,7 @@ function filterWorkspaceProviders() {
         card.hidden = !!filterModels && !matches && !card.querySelector('.provider-model')?.title.toLowerCase().includes(query);
         if (!card.hidden) visible++;
     }
-    document.getElementById('provider-search-empty').hidden = !query || visible > 0;
+    document.getElementById('provider-search-empty').hidden = !query || visible > 0 || !!document.getElementById('provider-results').childElementCount;
 }
 function renderWorkspaceAnalytics() {
     if (!statusData) return;

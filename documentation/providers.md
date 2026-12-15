@@ -12,6 +12,17 @@ quality-first comparison of the exact models Hermes Router uses by default.
 
 ## Add a provider from the dashboard
 
+Search for a provider, including one you haven’t connected yet. Select **Set up**
+or choose **Configure** on a live card. For manual edits you can leave the API key
+blank if Hermes already has one. Select **Choose free and paid models** and
+**Refresh model list** to browse the provider’s catalog.
+
+Filter by **Free**, **Paid**, **Depends on plan** or **Price unknown**.
+Billing labels describe catalog prices or known provider terms. Check your own
+plan and credits before enabling a model. Filtering keeps selections, including
+hidden ones. Review the selection before saving. Use the switches on the card
+to pause or resume individual models.
+
 Open **Providers**, choose a provider, click **Get API key**, sign in on the provider’s
 website and copy your key. Paste it into Hermes, select one or more model checkboxes,
 and click **Save provider**. Restart Hermes when prompted, then use **Connect** to test.
